@@ -1,3 +1,4 @@
+mod dkim;
 mod dns;
 mod manage;
 mod routing;
@@ -112,7 +113,20 @@ async fn dispatch(
     data: Bytes,
 ) -> Result<Value> {
     match (method.as_str(), path.as_str()) {
-        ("GET", "state") => snapshot(&app.pool.get().await?).await,
+        ("GET", "state") => {
+            let mut data = snapshot(&app.pool.get().await?).await?;
+            for domain in data["domains"].as_array_mut().unwrap() {
+                let dns = &domain["dns"];
+                if let Some(txt) = dns["dkim"].as_str().filter(|s| !s.is_empty()) {
+                    domain["dkim_record"] = dkim::record(
+                        domain["name"].as_str().unwrap(),
+                        dns["selector"].as_str().unwrap_or_default(),
+                        txt,
+                    );
+                }
+            }
+            Ok(data)
+        }
         ("GET", "status") => {
             let (postfix, dovecot) = tokio::join!(active("postfix"), active("dovecot"));
             let db = app.pool.get().await?;
@@ -268,6 +282,13 @@ async fn main() -> Result<()> {
         .build()?;
     if args.get(1).is_some_and(|s| s == "init") {
         return init(&mut pool.get().await?, &args).await;
+    }
+    if args.get(1).is_some_and(|s| s == "export-dkim") {
+        ensure!(
+            args.len() == 5,
+            "mycarrier export-dkim DOMAIN SELECTOR OUTPUT"
+        );
+        return dkim::export(&pool.get().await?, &args[2], &args[3], &args[4]).await;
     }
     let standalone = args.get(1).is_some_and(|s| s == "--standalone");
     ensure!(

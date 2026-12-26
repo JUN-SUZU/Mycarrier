@@ -34,8 +34,10 @@ sudo curl -fsS --unix-socket "$socket" -H 'Content-Type: application/json' \
 | PUT | /accounts/{id} | email 必須。password 省略時は変更しません |
 | DELETE | /accounts/{id} | 設定を削除し、メールをゴミ箱へ移動 |
 | POST | /domains | name と任意の dns |
-| PUT | /domains/{id} | name と任意の dns で置換。dns 省略時は既定値に戻ります |
+| PUT | /domains/{id} | name と任意の dns で置換。dns 省略時は生成済み DKIM 鍵の項目を除き既定値に戻ります |
 | DELETE | /domains/{id} | 受信ドメインを削除 |
+| POST | /domains/{id}/dkim | `{"selector":"news"}` で RSA 2048 ビット鍵ペアを生成 |
+| DELETE | /domains/{id}/dkim | 生成した鍵ペアとセレクターを削除。外部鍵の場合は404 |
 | GET | /domains/{id}/dns | DNS の期待値、現在値、判定結果の配列 |
 | POST | /rules | ルールを最後に追加 |
 | PUT | /rules/{id} | 順位を維持したままルール全体を置換 |
@@ -53,7 +55,7 @@ sudo curl -fsS --unix-socket "$socket" -H 'Content-Type: application/json' \
   "version": 4,
   "server": {"hostname":"mail.example.org","ips":["192.0.2.10"]},
   "accounts": [{"id":"a5de31a0-bec3-40d8-b07b-4bca8d1ccad0","email":"team@login.example"}],
-  "domains": [{"id":"61df68cd-7911-40a8-89eb-434222a416cc","name":"example.org",
+  "domains": [{"id":"61df68cd-7911-40a8-89eb-434222a416cc","name":"example.org","dkim_managed":false,
     "dns":{"selector":"","dkim":"","spf":"","dmarc":"","sts_id":"","tlsrpt":""}}],
   "rules": [{
     "id":"95ec41b3-dc58-41d9-92be-d66389047907","priority":1,
@@ -104,6 +106,20 @@ kind は exact または regex です。exact は指定したドメインの受�
 | TLS-RPT | _smtp._tls.ドメイン | tlsrpt、`v=TLSRPTv1; rua=mailto:tlsrpt@ドメイン` |
 
 status は ok（一致）、optional（期待値も登録もない）、missing（未登録）、mismatch（不一致）、unverified（DKIM の公開鍵があり照合用の期待値が未設定）、error（照会失敗）です。TXT は分割文字列を連結して比較します。同じ意味でも表記が違えば不一致になる場合があります。鍵の期待値未設定時は p の形式を簡易検査します。署名検証、SPF の送信可否や HTTPS ポリシーの評価は行いません。
+
+### DKIM
+
+生成・削除には If-Match が必要です。selector は1〜63文字の英数字とハイフンで、先頭と末尾にはハイフンを使えません。小文字に正規化します。既に公開鍵の期待値がある場合は409を返します。生成済みのセレクターと公開鍵は通常のドメイン更新で省略しても維持され、別の値を指定すると409になります。ドメインを削除するとその秘密鍵も削除されます。
+
+POST の成功応答は version、ドメインの id、dkim_record を含みます。GET /state の各ドメインには dkim_managed（生成済みかどうか）があり、公開鍵設定済みなら外部鍵にも dkim_record が付きます。秘密鍵は HTTP API から取得できません。
+
+| dkim_record の項目 | 値 |
+|---|---|
+| name | TXT の名前。例は `news._domainkey.example.org` |
+| parts | 引用符なしの文字列配列。各要素は最大200文字。空文字で結合した値が dns.dkim |
+| multiline | 各要素を二重引用符で囲み LF で連結した文字列。1件の TXT レコードに使用 |
+
+dns.dkim の手動登録では、1行の TXT 全文と、各部分を二重引用符で囲んだ複数行を受け付けます。各部分は255バイト以内です。保存時に結合します。
 
 ### エラー
 

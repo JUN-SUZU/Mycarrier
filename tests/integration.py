@@ -1,4 +1,5 @@
 """HTTP, PostgreSQL and socketmap checks in the temporary cluster from integration.sh."""
+import base64
 import concurrent.futures
 import http.client
 import json
@@ -60,6 +61,43 @@ def lookup(query):
         return sock.recv(4096).decode().split(":", 1)[1][:-1]
 
 
+def test_dkim(did):
+    url = f"domains/{did}/dkim"
+    for selector in ["", "-x", "s.other", "a" * 64]:
+        request("POST", url, {"selector": selector}, 400)
+    result = request("POST", url, {"selector": "News"})
+    record = result["dkim_record"]
+    assert record["name"] == "news._domainkey.example.org"
+    raw = "".join(record["parts"])
+    assert raw.startswith("v=DKIM1; h=sha256; k=rsa; p=")
+    assert list(map(len, record["parts"])) == [200, 200, 20]
+    assert record["multiline"] == "\n".join(f'"{s}"' for s in record["parts"])
+    state = request()
+    domain = next(d for d in state["domains"] if d["id"] == did)
+    assert domain["dkim_managed"] and domain["dkim_record"] == record
+    assert raw == domain["dns"]["dkim"]
+    assert "PRIVATE KEY" not in str([result, state]) and "private_pem" not in str(state)
+    export = root / "signing.key"
+    cmd = ["target/debug/mycarrier", "export-dkim", "example.org", "news", str(export)]
+    subprocess.run(cmd, check=True)
+    assert export.stat().st_mode & 0o777 == 0o600
+    assert subprocess.run(cmd, stderr=subprocess.DEVNULL).returncode != 0
+    public = subprocess.check_output(["openssl", "pkey", "-in", export, "-pubout", "-outform", "DER"])
+    assert base64.b64decode(raw.split("p=")[1]) == public
+    request("POST", url, {"selector": "replacement"}, 409)
+    request("PUT", f"domains/{did}", {"name": "example.org", "dns": {"selector": "changed"}}, 409)
+    request("PUT", f"domains/{did}", {"name": "example.org", "dns": {"spf": "v=spf1 mx -all"}})
+    assert next(d for d in request()["domains"] if d["id"] == did)["dkim_record"] == record
+    request("DELETE", url)
+    assert sql("SELECT count(*) FROM dkim_keys") == "0"
+    request("PUT", f"domains/{did}", {"name": "example.org", "dns": {"dkim": record["multiline"]}})
+    external = next(d for d in request()["domains"] if d["id"] == did)
+    assert external["dns"]["dkim"] == raw and not external["dkim_managed"]
+    request("POST", url, {"selector": "test"}, 409)
+    request("PUT", f"domains/{did}", {"name": "example.org"})
+    request("POST", url, {"selector": "s2"})
+
+
 def test():
     web = http.client.HTTPConnection("127.0.0.1", port)
     web.request("GET", "/api/state")
@@ -71,6 +109,7 @@ def test():
     assert json.load(web.getresponse()) == request()
     assert (root / "api").stat().st_mode & 0o777 == 0o660
     did = request("POST", "domains", {"name": "Example.org"})["id"]
+    test_dkim(did)
     request("POST", "domains", {"name": "example.org"}, 409)
     request("POST", "domains", {"name": "mailbox.invalid"}, 400)
     version = request()["version"]
@@ -103,6 +142,7 @@ def test():
     request("DELETE", "rules/" + r1)
     request("DELETE", "rules/" + r2)
     request("DELETE", "domains/" + did)
+    assert sql("SELECT count(*) FROM dkim_keys") == "0"
     mail = root / "live" / a / "sample"
     mail.write_text("old")
     inbox = mail.parent / "Maildir" / "new"
@@ -142,4 +182,4 @@ try:
 finally:
     proc.terminate()
     proc.wait()
-print("HTTP, concurrency, routing, recovery and expiry passed")
+print("HTTP, DKIM, concurrency, routing, recovery and expiry passed")

@@ -1,5 +1,5 @@
 use crate::{
-    conflict,
+    conflict, dkim,
     dns::Policy,
     invalid, problem,
     routing::{INTERNAL, RuleInput, address, hostname},
@@ -61,6 +61,8 @@ async fn password_hash(password: String) -> Result<String> {
 enum Change {
     Account(String, Option<String>),
     Domain(String, Value),
+    GenerateDkim(dkim::Generate),
+    DeleteDkim,
     Rule(RuleInput),
     Order(Vec<Uuid>),
     Delete(String),
@@ -110,8 +112,17 @@ impl Request {
                 };
                 Change::Account(email, hash)
             }
+            ("POST", ["domains", s, "dkim"]) => {
+                id = uuid(s)?;
+                Change::GenerateDkim(parse(data)?)
+            }
+            ("DELETE", ["domains", s, "dkim"]) => {
+                id = uuid(s)?;
+                Change::DeleteDkim
+            }
             ("POST", ["domains"]) | ("PUT", ["domains", _]) => {
-                let d: Domain = parse(data)?;
+                let mut d: Domain = parse(data)?;
+                d.dns.dkim = dkim::normalize(&d.dns.dkim)?;
                 let name = hostname(&d.name)?;
                 if name == INTERNAL {
                     return invalid("内部配送用の予約ドメインです");
@@ -167,7 +178,7 @@ impl Request {
         Ok(())
     }
 
-    async fn execute(&mut self, tx: &Transaction<'_>) -> Result<()> {
+    async fn execute(&mut self, tx: &Transaction<'_>, reply: &mut Value) -> Result<()> {
         let id = self.id;
         match &mut self.change {
             Change::Account(email, hash) => {
@@ -213,6 +224,10 @@ impl Request {
                 )?,
                 _ => require_row(tx.execute("DELETE FROM rules WHERE id=$1", &[&id]).await?)?,
             },
+            Change::GenerateDkim(input) => {
+                reply["dkim_record"] = dkim::create(tx, id, input).await?
+            }
+            Change::DeleteDkim => dkim::delete(tx, id).await?,
             Change::Domain(name, dns) => {
                 if self.create {
                     tx.execute(
@@ -221,6 +236,7 @@ impl Request {
                     )
                     .await?;
                 } else {
+                    dkim::preserve(tx, id, name, dns).await?;
                     if tx
                         .query_opt(
                             "SELECT 1 FROM domains WHERE id=$1 AND name<>$2 AND EXISTS (SELECT 1 \
@@ -353,12 +369,12 @@ impl crate::Service {
             .await?
                 == 1
         );
-        req.execute(&tx).await?;
+        let mut reply = json!({"version":version+1});
+        req.execute(&tx, &mut reply).await?;
         if let Some(op) = &req.movement {
             op.perform(self).await?;
         }
         tx.commit().await?;
-        let mut reply = json!({"version":version+1});
         if req.create {
             reply["id"] = json!(req.id);
         }

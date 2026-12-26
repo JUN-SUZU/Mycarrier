@@ -49,3 +49,9 @@ CREATE TABLE IF NOT EXISTS server (
     hostname text NOT NULL,
     ips jsonb NOT NULL
 );
+-- Do not include secret material in domains, mail_users or any snapshot.
+CREATE TABLE IF NOT EXISTS dkim_keys (
+    domain_id uuid PRIMARY KEY REFERENCES domains(id) ON DELETE CASCADE,
+    private_pem bytea NOT NULL
+);
+REVOKE ALL ON dkim_keys FROM PUBLIC;

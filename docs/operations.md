@@ -51,3 +51,18 @@ sudo systemctl restart mycarrier
 保守時間に書き込みを止め、Postfix、Dovecot、Mycarrier の停止を確認します。DB の pg_dump、live と trash、Postfix キュー、/etc/mycarrier とメールサービス設定、証明書を同じ時点で保全します。所有者とモードを保存し、暗号化と期限管理を行ってください。復旧時は同じバックアップセットと対応する PostgreSQL ロールを使い、先に Mycarrier を起動して journalctl と /api/status を確認した後、メールサービスを始動します。期限切れのゴミ箱は起動時に消去されます。
 
 更新では変更履歴とスキーマ互換性を確認し、バイナリーを別名でインストールしてから mv で置換します。新しい unit、sudoers、制御スクリプト、設定テンプレートに変更がある場合は同時に更新し、systemctl daemon-reload を行います。初期化スクリプトの再実行は不要です。Web アセットはバイナリーに含まれます。
+
+## DKIM 秘密鍵の取り扱い
+
+Mycarrier は OpenSSL で鍵ペアを作成します。公開鍵と秘密鍵の登録は同一トランザクションで行います。秘密鍵は PostgreSQL の dkim_keys テーブルに暗号化されていない PKCS#8 PEM として保存されます。Dovecot の参照ビュー、Web、Unix ソケットの応答には含めません。DB、WAL、バックアップと署名ソフトに渡したファイルを秘密情報として保護してください。
+
+署名ソフトへの受け渡しが必要な場合だけ、サーバー上で次のコマンドを実行します。ドメイン名とセレクターは画面の設定に合わせます。出力先は新規ファイルに限り、モードは0600です。
+
+```sh
+sudo install -d -o mycarrier -g mycarrier -m700 /run/mycarrier-export
+sudo -u mycarrier /usr/local/bin/mycarrier export-dkim example.org news /run/mycarrier-export/news.pem
+```
+
+署名ソフトの手順に従って秘密鍵を配置し、作業用ファイルを削除してください。更新時は使用中の秘密鍵を確保し、既存の署名を検証できる期間は古い DNS レコードを残してください。Mycarrier の「鍵ペアを削除」後、新しいセレクターで作成・公開し、DNS の反映を確認してから署名ソフトを切り替えます。Mycarrier で削除した鍵はゴミ箱に入りません。外部の DNS や出力済みのファイルには影響しません。
+
+形式の根拠は [RFC 8301 §3.2](https://www.rfc-editor.org/rfc/rfc8301#section-3.2)、[RFC 6376 §3.6.2.2](https://www.rfc-editor.org/rfc/rfc6376#section-3.6.2.2)、[RFC 1035 §3.3](https://www.rfc-editor.org/rfc/rfc1035#section-3.3) を参照してください。

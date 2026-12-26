@@ -106,3 +106,9 @@ pre{white-space:pre-wrap;font-size:12px}
  nav a{justify-content:center;padding:6px 0}
  #host{font-size:12px}
 }
+.keyParts{background:#f7f9fc;border:1px solid var(--line);border-radius:10px}
+.keyParts>div{padding:12px 16px}
+.keyParts>div+div{border-top:1px solid var(--line)}
+.keyParts code{display:block;margin-top:6px;word-break:break-all;white-space:pre-wrap;font-size:13px}
+.keyParts button{padding:3px 9px}
+#copyResult{min-height:30px;color:#147456;margin:4px 0;font-size:13px}

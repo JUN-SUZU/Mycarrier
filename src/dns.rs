@@ -10,8 +10,8 @@ use uuid::Uuid;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
-    selector: String,
-    dkim: String,
+    pub selector: String,
+    pub dkim: String,
     spf: String,
     dmarc: String,
     sts_id: String,

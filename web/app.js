@@ -83,7 +83,7 @@ function title(description,action=''){
 function domains(){
   return table(['ドメイン名','配送ルール','操作'],state.domains.map(d=>[
     esc(d.name),state.rules.filter(r=>r.domain_id===d.id).length+' 件',
-    btn('dns','DNS を確認',d.id)+(page==='domains'?actions(d.id):'')
+    btn('dkim','DKIM 鍵',d.id)+btn('dns','DNS を確認',d.id)+(page==='domains'?actions(d.id):'')
   ]),'ドメイン名を入力して最初の受信ドメインを追加してください');
 }
 function services(){
@@ -193,7 +193,11 @@ function edit(k,id){
       },restore?'復元':'保存');
   }else if(k==='domains'){
     const fields={selector:'DKIM セレクター（既定は default）',dkim:'DKIM 公開鍵 TXT',spf:'SPF TXT',dmarc:'DMARC TXT',sts_id:'MTA-STS ID',tlsrpt:'TLS-RPT TXT'};
-    show(title,field('name','受信ドメイン名',v.name)+`<p>MX は ${esc(state.server.hostname)}、IP は ${esc(state.server.ips.join(' / '))} を使用します。</p><details><summary>DNS 検査の期待値を変更（任意）</summary><p>空欄には既定値が適用されます。登録後に DNS を確認し、DNS 事業者側で設定してください。</p>${Object.entries(fields).map(([n,l])=>field(n,l,v.dns?.[n],'text',false)).join('')}</details>`,
+    if(v.dkim_managed) { delete fields.selector; delete fields.dkim; }
+    const dnsField=([n,l])=>n==='dkim'
+      ? `<label>${l}（引用符付きの複数行も可）<textarea name="dkim" rows="4">${esc(v.dns?.dkim)}</textarea></label>`
+      : field(n,l,v.dns?.[n],'text',false);
+    show(title,field('name','受信ドメイン名',v.name)+`<p>MX は ${esc(state.server.hostname)}、IP は ${esc(state.server.ips.join(' / '))} を使用します。</p><details><summary>DNS 検査の期待値を変更（任意）</summary><p>空欄には既定値が適用されます。登録後に DNS を確認し、DNS 事業者側で設定してください。</p>${Object.entries(fields).map(dnsField).join('')}</details>`,
       f=>{const {name,...dns}=Object.fromEntries(f);return send({name,dns});});
   }else{
     if(!state.accounts.length||!state.domains.length) return notify('先にドメインとアカウントを登録してください');
@@ -204,6 +208,59 @@ function edit(k,id){
       f=>send({...Object.fromEntries(f),targets:f.getAll('targets')}));
   }
 }
+function dkimPanel(id){
+  const d=byId('domains',id);
+  const rec=d.dkim_record;
+  if(!rec){
+    const suggestion=d.dns.selector||'mc'+new Date().toISOString().slice(0,7).replace('-','');
+    show('DKIM 鍵の作成',
+      `<p>${esc(d.name)} 用の RSA 2048 ビット鍵ペアを作成します。DNS で未使用のセレクターを指定してください。</p>`+
+      field('selector','セレクター',suggestion)+
+      `<small id="keyName"></small><p>公開鍵は DNS 検査の期待値に保存されます。秘密鍵はサーバーに保管します。DNS への登録と署名ソフトの設定は別途必要です。</p>`,
+      async form=>{
+        await change('domains/'+id+'/dkim','POST',{selector:form.get('selector').trim()});
+        if(token && byId('domains',id)?.dkim_record) dkimPanel(id);
+      },'鍵ペアを作成');
+    const input=$('#fields [name=selector]');
+    input.maxLength=63;
+    input.oninput=()=>$('#keyName').textContent=input.value.toLowerCase()+'._domainkey.'+d.name;
+    input.oninput();
+    return;
+  }
+  show('DKIM 公開鍵 · '+d.name,
+    `<div class="tools">${tag(d.dkim_managed?'Mycarrier で作成':'外部の公開鍵')}<strong>TXT</strong>
+      <code>${esc(rec.name)}</code>${btn('copy-key','名前をコピー','name')}</div>
+    <p>すべての行を1件の TXT レコードとして登録してください。分割した部分は空白を入れずに連結されます。</p>
+    <div class="tools">${btn('copy-key','分割してコピー','multiline','primary')}${btn('copy-key','1行でコピー','txt')}
+      <small>全文 ${d.dns.dkim.length} 文字 · ${rec.parts.length} 行</small>
+    </div>
+    <div id="copyResult" role="status"></div>
+    <div class="keyParts">${rec.parts.map((part,i)=>`<div>
+      <div class="row"><small>${i+1} 行目 · ${part.length} 文字</small>${btn('copy-key','この行をコピー',i)}</div>
+      <code>${esc(rec.multiline.split('\n')[i])}</code></div>`).join('')}</div>
+    <p>「分割してコピー」は引用符と改行を含みます。「1行でコピー」と各行のコピーは引用符を含みません。</p>
+    <div class="tools">${btn('dns','DNS を確認',id)}${d.dkim_managed?btn('remove-key','鍵ペアを削除',id,'danger'):btn('edit-domain','外部の鍵を編集',id)}</div>`,
+    null,'',true);
+  $('#copyResult').dataset.domain=id;
+}
+async function copyKey(key){
+  const result=$('#copyResult');
+  const {dns,dkim_record:rec}=byId('domains',result.dataset.domain);
+  const value=key==='txt'?dns.dkim:key==='name'?rec.name:key==='multiline'?rec.multiline:rec.parts[Number(key)];
+  const message=key==='multiline'?'引用符付きの全行':key==='txt'?'公開鍵の全文':key==='name'?'レコード名':(Number(key)+1)+' 行目';
+  try{
+    await navigator.clipboard.writeText(value);
+  }catch{
+    const box=document.createElement('textarea');
+    box.readOnly=true;
+    box.value=value;
+    result.textContent='選択したテキストを手動でコピーしてください。';
+    result.append(box);
+    box.select();
+    if(!document.execCommand('copy')) return;
+  }
+  result.textContent=message+'をコピーしました';
+}
 const statuses={ok:'一致',optional:'設定不要',missing:'未登録',mismatch:'不一致',error:'照会失敗',unverified:'鍵の照合待ち'};
 async function dns(id){
   const d=byId('domains',id);
@@ -213,7 +270,7 @@ async function dns(id){
   $('#fields').innerHTML=table(['種類 / 名前','期待値','現在値','判定'],rows.map(r=>[
     esc(r.label)+'<br><small>'+esc(r.name)+' · '+r.type+'</small>',esc(r.expected.join(' / ')||'—'),esc(r.actual?.join(' / ')||'—'),
     tag(statuses[r.status],r.status==='ok'?'good':r.status==='optional'?'':'bad')]))+
-    '<p>TXT は期待値と比較します。DKIM の公開鍵は署名ソフトで発行してください。MTA-STS は別途 HTTPS ポリシーの公開が必要です。</p>';
+    '<p>TXT は期待値と比較します。MTA-STS は別途 HTTPS ポリシーの公開が必要です。</p>'+btn('dkim','DKIM 鍵',id);
 }
 async function browse(id,offset=0){
   const data=await api('trash/'+id+'/messages/'+offset);
@@ -253,6 +310,12 @@ document.addEventListener('click',async e=>{
       case 'new':return edit(id);
       case 'edit':return edit(page,id);
       case 'restore':return edit('trash',id);
+      case 'dkim':return dkimPanel(id);
+      case 'copy-key':return await copyKey(id);
+      case 'edit-domain':return edit('domains',id);
+      case 'remove-key':return show('DKIM 鍵ペアを削除',
+        `<p>${esc(byId('domains',id).dkim_record.name)} の秘密鍵と公開鍵の期待値を削除します。この操作は取り消せません。DNS と署名ソフト側の設定は残ります。</p>`,
+        ()=>change('domains/'+id+'/dkim','DELETE'),'削除する');
       case 'dns':return await dns(id);
       case 'browse':return await browse(id);
       case 'prev':case 'next':return await browse(id,+$('#fields').dataset.offset+(op==='next'?20:-20));
@@ -261,6 +324,7 @@ document.addEventListener('click',async e=>{
       case 'delete':{
         const k=page,v=byId(k,id);
         show(labels[k]+'を削除',`<p>${esc(v.name||v.email||v.pattern)} を削除しますか？</p>`+
+          (v.dkim_managed?'<p class="danger">このドメインの DKIM 秘密鍵も削除され、復元できません。</p>':'')+
           (k==='accounts'?'<p>設定とパスワードは削除され、メールは7日間ゴミ箱に残ります。処理中は Dovecot を一時停止するため全員の IMAP 接続が切断されます。</p>':''),
           ()=>change(k+'/'+id,'DELETE'), '削除する');
       }
