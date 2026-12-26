@@ -1,0 +1,44 @@
+#!/bin/bash
+# Root-owned fixed actions only. No shell input, arbitrary paths or API-supplied config.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+exec 9>/run/mycarrier-control.lock
+flock -w 60 9
+case "$1" in
+    pause)
+        if systemctl is-active --quiet dovecot; then
+            touch /run/mycarrier-resume
+        fi
+        systemctl stop dovecot
+        ;;
+    resume)
+        if test -e /run/mycarrier-resume; then
+            systemctl start dovecot
+            rm /run/mycarrier-resume
+        fi
+        ;;
+    preview)
+        [[ $# == 3 && $2 =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && $3 =~ ^[0-9]+$ ]]
+        . /etc/mycarrier/service.env
+        cd "${MC_ROOT:?}/trash/$2"
+        exec setpriv --reuid=mc-vmail --regid=mc-vmail --clear-groups --no-new-privs /usr/local/bin/mycarrier preview "$3"
+        ;;
+    purge)
+        [[ $# == 2 && $2 =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+        # The parent of trash is owned by root. rm does not follow symlinks.
+        . /etc/mycarrier/service.env
+        rm -rf --one-file-system -- "${MC_ROOT:?}/trash/$2"
+        ;;
+    apply)
+        sha256sum --check --status /etc/mycarrier/config.sha256
+        doveconf -n >/dev/null
+        postfix check
+        systemctl is-active --quiet dovecot
+        systemctl is-active --quiet postfix
+        systemctl reload dovecot
+        systemctl reload postfix
+        systemctl is-active --quiet dovecot
+        systemctl is-active --quiet postfix
+        ;;
+    *) exit 2 ;;
+esac

@@ -1,0 +1,25 @@
+compatibility_level = 3.9
+myhostname = @HOST@
+myorigin = $myhostname
+mydestination =
+inet_interfaces = @LISTEN@
+inet_protocols = all
+mynetworks_style = host
+relay_domains =
+recipient_delimiter =
+smtpd_tls_cert_file = @CERT@
+smtpd_tls_key_file = @KEY@
+smtpd_tls_security_level = may
+smtp_tls_security_level = may
+smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt
+smtpd_relay_restrictions = reject_unauth_destination
+smtpd_recipient_restrictions = reject_non_fqdn_recipient, reject_unlisted_recipient
+smtpd_reject_unlisted_recipient = yes
+smtpd_sasl_type = dovecot
+smtpd_sasl_path = private/auth
+virtual_alias_domains = socketmap:unix:/run/mycarrier-map/lookup.sock:domains
+virtual_alias_maps = socketmap:unix:/run/mycarrier-map/lookup.sock:aliases
+virtual_mailbox_domains = mailbox.invalid
+# Internal addresses are never returned as map keys. Direct RCPT is rejected.
+virtual_mailbox_maps = $virtual_alias_maps
+virtual_transport = lmtp:unix:private/dovecot-lmtp

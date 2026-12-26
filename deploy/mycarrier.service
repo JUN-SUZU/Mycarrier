@@ -1,0 +1,20 @@
+[Unit]
+Description=Mycarrier administrative API and Postfix socketmap
+After=postgresql.service
+Wants=postgresql.service
+Before=postfix.service dovecot.service
+
+[Service]
+Type=simple
+User=mycarrier
+Group=mycarrier
+UMask=0077
+EnvironmentFile=/etc/mycarrier/service.env
+ExecStart=/usr/local/bin/mycarrier
+Restart=always
+RestartSec=3
+PrivateTmp=yes
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

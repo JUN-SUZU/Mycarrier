@@ -1,0 +1,53 @@
+# 設計と運用
+
+## 設定と配送
+
+単一 Linux ホスト上の1インスタンスを対象にします。アカウント、ドメイン、DNS の期待値、ルールと配送先、共通ホスト名と IP は PostgreSQL にあります。メールボックスは UUID を使う Maildir です。Postfix と Dovecot の接続設定にはアカウントやドメインの一覧を出力しません。変更のたびにマップを再生成する必要はありません。
+
+1. Postfix が [socketmap](https://www.postfix.org/socketmap_table.5.html) で domains と aliases を照会します。Mycarrier はリビジョンを読み、変更時に単一 SQL 文で取得したスナップショットから判定用のキャッシュを構築します。Web のテストも同じ関数です。
+2. 登録した受信ドメインだけを検索します。正規表現は Rust regex のサイズ制限を設け、完全一致と同じ順序で処理します。すべての配送先は実在するアカウントへの外部キーです。ルールを別ルールに転送できない構成で循環を防ぎます。
+3. 最上位の一致だけを内部の `UUID@mailbox.invalid` 群に展開します。このドメインはユーザーが登録できず、直接の SMTP RCPT では受信者として認めません。該当なしは NOTFOUND、DB 障害は TEMP を返します。受信拒否、再試行、配送失敗通知は Postfix が担当します。
+4. Postfix は LMTP で Dovecot に配送します。[Dovecot SQL](https://doc.dovecot.org/2.4.3/core/config/auth/databases/sql.html) は読み取り専用ビュー mail_users を参照します。passdb がログインアドレスと Argon2id ハッシュを照合し、userdb が内部 ID を保存先に変換します。ログイン名を変えても配送先と保存先は変わりません。既存の認証済み接続はパスワード変更だけでは切断しません。
+
+## 一貫性と障害復旧
+
+- メール領域に対する flock で多重起動を防ぎます。更新・ゴミ箱閲覧・期限切れ処理は1つの排他ロックを通ります。更新は If-Match と DB の version を照合します。HTTP 切断後も開始した書き込みを完了させます。PostgreSQL を直接編集したり、別ホストから同じ DB を更新したりしないでください。
+- 重複を一意制約で防ぎ、参照中のアカウントとドメインの削除は拒否します。参照中のドメイン名の変更も拒否します。ルールの削除では配送先との関連行も物理削除します。
+- メールの作成・削除・復元では movement に操作種別と UUID を先にコミットします。次のトランザクションで同じ行を削除し、設定を変更し、ディレクトリの作成または上書き禁止の rename を行い、親ディレクトリを fsync してからコミットします。既存の宛先を上書きしません。
+- 削除時には Dovecot を一時停止し、既存の IMAP と LMTP の書き込みを止めます。全ユーザーの IMAP 接続が切断されます。停止中の配送再試行は Postfix に任せます。稼働していた場合のみ処理後に再起動します。途中で停止した場合の再開要求は /run/mycarrier-resume に残します。
+- DB のコミット前に停止すると movement 行が残ります。起動時、次の更新前、保守時に FOR UPDATE で確定を待ち、未完了のファイル操作を元に戻します。コミット済みなら行は残りません。想定外の両側のデータや欠落があれば自動上書きせずエラーを記録します。DB と両領域を保全し、journalctl と該当 UUID の状態を調査してください。
+- 削除と同時に accounts 行とパスワードを物理削除します。trash には旧 UUID、アドレス、時刻だけを保存します。復元では新 UUID とパスワードを使い、既存メールとのマージはしません。旧 UUID 宛ての滞留メールが新規アカウントに配送されることもありません。
+- PostgreSQL の時刻で168時間経過後は閲覧と復元を拒否します。起動時と通常30秒ごとの保守で、期限切れの実データを再帰削除し、成功後に管理行を削除します。途中で停止した削除は次回再試行します。バックアップの保存期間やストレージ媒体の残留データは別途管理してください。NTP と DB の fsync、同期コミットを有効にします。
+
+## サービスと権限
+
+- 本体は mycarrier ユーザーで稼働し、Web は 127.0.0.1 のみです。Dovecot のメール用 UID は mc-vmail です。管理 API 用 mc-admin と配送判定用 postfix のソケットを別ディレクトリに分けます。root 専用の制御プログラムは sudoers で許可した固定の操作だけを受け付けます。原文閲覧時は作業ディレクトリを選んだ後に mc-vmail に降格し、シンボリックリンクを追いません。
+- 管理画面の「設定を反映」は生成済み接続設定のハッシュ、doveconf、postfix check と稼働状態を確認してから再読み込みします。業務データは常時 DB から読み、反映操作自体は DB や接続ファイルを書き換えません。再読み込みが失敗したらログと稼働状態を確認し、原因を解消して再実行します。
+- 接続ファイルは root で deploy/configure.sh を使って生成します。変更前のファイルは /etc/mycarrier/backup.* に保存します。配備失敗時は復旧スクリプトで戻します。異常終了後は次の起動で mycarrier-repair が pending を検出して戻します。手動編集やパッケージ更新でハッシュが変わると起動前検査が拒否するので、差分を調査して再生成します。証明書のパス、待受範囲は配備時の指定です。
+- メールの保存先は /var/lib/mycarrier、Web は8787が既定です。/etc/mycarrier/service.env に MC_ROOT と MC_PORT が入ります。保存先の変更にはメール移行と Dovecot 再設定も必要です。検証用途に MC_TOKEN_FILE、MC_API_SOCKET、MC_MAP_SOCKET、DATABASE_URL を指定できます。配備版はローカル peer 接続前提です。PostgreSQL への平文 TCP 接続を外部ネットワークに流さないでください。
+
+## 日常の確認
+
+```sh
+sudo journalctl -u mycarrier -u postfix -u dovecot --since today
+sudo systemctl status mycarrier postfix dovecot
+sudo postqueue -p
+sudo sha256sum --check /etc/mycarrier/config.sha256
+sudo postmap -q example.org socketmap:unix:/run/mycarrier-map/lookup.sock:domains
+sudo postmap -q sales@example.org socketmap:unix:/run/mycarrier-map/lookup.sock:aliases
+```
+
+管理トークンを交換するときは、root で同じ所有権とモードの新ファイルを作って置換し、Mycarrier を再起動します。
+
+```sh
+sudo install -g mycarrier -m640 /dev/null /etc/mycarrier/token.new
+sudo sh -c 'openssl rand -hex 32 > /etc/mycarrier/token.new'
+sudo mv /etc/mycarrier/token.new /etc/mycarrier/token
+sudo systemctl restart mycarrier
+```
+
+## バックアップと更新
+
+保守時間に書き込みを止め、Postfix、Dovecot、Mycarrier の停止を確認します。DB の pg_dump、live と trash、Postfix キュー、/etc/mycarrier とメールサービス設定、証明書を同じ時点で保全します。所有者とモードを保存し、暗号化と期限管理を行ってください。復旧時は同じバックアップセットと対応する PostgreSQL ロールを使い、先に Mycarrier を起動して journalctl と /api/status を確認した後、メールサービスを始動します。期限切れのゴミ箱は起動時に消去されます。
+
+更新では変更履歴とスキーマ互換性を確認し、バイナリーを別名でインストールしてから mv で置換します。新しい unit、sudoers、制御スクリプト、設定テンプレートに変更がある場合は同時に更新し、systemctl daemon-reload を行います。初期化スクリプトの再実行は不要です。Web アセットはバイナリーに含まれます。

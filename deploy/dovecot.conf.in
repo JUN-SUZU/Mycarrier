@@ -1,0 +1,48 @@
+dovecot_config_version = 2.4.0
+dovecot_storage_version = 2.4.0
+protocols = imap lmtp
+listen = @LISTEN@
+hostname = @HOST@
+ssl = required
+ssl_server_cert_file = @CERT@
+ssl_server_key_file = @KEY@
+auth_mechanisms = plain login
+auth_username_chars = abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567890.-_@+
+auth_cache_size = 0
+recipient_delimiter =
+mail_driver = maildir
+mail_path = ~/Maildir
+mail_uid = mc-vmail
+mail_gid = mc-vmail
+namespace inbox {
+  inbox = yes
+  separator = /
+}
+sql_driver = pgsql
+pgsql /var/run/postgresql {
+  parameters {
+    user = dovecot
+    dbname = mycarrier
+  }
+}
+passdb sql {
+  query = SELECT address AS "user", password FROM mail_users WHERE email = '%{user}'
+}
+userdb sql {
+  query = SELECT '@ROOT@/live/' || mailbox AS home FROM mail_users WHERE address = '%{user}'
+  iterate_query = SELECT address AS "user" FROM mail_users
+}
+service lmtp {
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {
+    user = postfix
+    group = postfix
+    mode = 0600
+  }
+}
+service auth {
+  unix_listener /var/spool/postfix/private/auth {
+    user = postfix
+    group = postfix
+    mode = 0600
+  }
+}

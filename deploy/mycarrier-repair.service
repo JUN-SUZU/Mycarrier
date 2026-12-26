@@ -1,0 +1,12 @@
+[Unit]
+Description=Recover interrupted Mycarrier mail adapter installation
+After=local-fs.target
+Before=postfix.service dovecot.service mycarrier.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/mycarrier-repair
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+#!/bin/bash
+# Called under the root deployment lock, or at boot before both mail daemons.
+set -euo pipefail
+cd /etc/mycarrier
+[[ -e pending ]] || exit 0
+read -r backup < pending
+[[ $backup =~ ^/etc/mycarrier/backup\.[a-zA-Z0-9]+$ ]]
+for file in /etc/postfix/main.cf /etc/postfix/master.cf /etc/dovecot/dovecot.conf; do
+    cp -a "$backup/${file##*/}" "$file"
+done
+if [[ -e $backup/config.sha256 ]]; then
+    cp -a "$backup/config.sha256" .
+else
+    rm -f config.sha256
+fi
+sync -f /etc
+rm pending
+sync -f /etc
