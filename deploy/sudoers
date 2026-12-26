@@ -1,2 +1,4 @@
 Cmnd_Alias MC_CONTROL = /usr/local/libexec/mycarrier-control pause, /usr/local/libexec/mycarrier-control resume, /usr/local/libexec/mycarrier-control apply, /usr/local/libexec/mycarrier-control purge *, /usr/local/libexec/mycarrier-control preview *
 mycarrier ALL=(root) NOPASSWD: MC_CONTROL
+Cmnd_Alias MC_ACME = /usr/local/libexec/mycarrier-acme status, /usr/local/libexec/mycarrier-acme start, /usr/local/libexec/mycarrier-acme confirm, /usr/local/libexec/mycarrier-acme cancel
+mycarrier ALL=(root) NOPASSWD: MC_ACME

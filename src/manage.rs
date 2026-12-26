@@ -338,6 +338,10 @@ impl crate::Service {
                 "別の操作で更新されました。再読み込みしてください",
             ));
         }
+        if method == "POST" && path.starts_with("tls/") {
+            let row = db.query_one("SELECT hostname FROM server", &[]).await?;
+            return self.tls_action(path, row.get(0), data, version).await;
+        }
         let mut req = Request::new(method, path, data).await?;
         if matches!(req.change, Change::Apply) {
             self.control("apply", None).await?;

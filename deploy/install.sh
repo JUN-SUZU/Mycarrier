@@ -15,6 +15,7 @@ while true; do
 done
 [[ ! -L $root ]]
 visudo -cf sudoers
+[[ -x /usr/bin/certbot ]] || { echo "Install certbot first" >&2; exit 1; }
 postconf -m | grep -qx socketmap
 doveadm pw -l | grep -qw ARGON2ID
 [[ $(dovecot --version) == 2.4.* ]]
@@ -35,7 +36,7 @@ install -g mycarrier -m640 /dev/null /etc/mycarrier/token
 openssl rand -hex 32 > /etc/mycarrier/token
 install -Dm755 ../target/release/mycarrier /usr/local/bin/mycarrier
 install -Dm755 mycarrier-control /usr/local/libexec/mycarrier-control
-install -m440 sudoers /etc/sudoers.d/mycarrier
+./install-acme.sh
 install -m644 tmpfiles.conf /etc/tmpfiles.d/mycarrier.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/mycarrier.conf
 install -Dm755 repair-config /usr/local/libexec/mycarrier-repair

@@ -1,0 +1,62 @@
+#!/bin/bash
+# Deploy an immutable snapshot. Certbot's live symlinks may change on renewal.
+# Only the certificate paths are edited; retain the existing listener scope.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 077
+cd /
+exec 9>/run/mycarrier-control.lock
+flock -w 60 9
+[[ ! -e /etc/mycarrier/pending && ! -e /run/mycarrier-resume ]]
+sha256sum --check --status /etc/mycarrier/config.sha256
+host=$(postconf -h myhostname)
+[[ $host =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ ]]
+live=/etc/mycarrier/acme/live/$host
+openssl verify -purpose sslserver -verify_hostname "$host" -untrusted "$live/chain.pem" "$live/cert.pem"
+cmp <(openssl x509 -in "$live/cert.pem" -noout -pubkey) <(openssl pkey -in "$live/privkey.pem" -pubout)
+cmp "$live/fullchain.pem" <(cat "$live/cert.pem" "$live/chain.pem")
+systemctl is-active --quiet postfix
+systemctl is-active --quiet dovecot
+install -d -m700 /etc/mycarrier/tls
+dir="/etc/mycarrier/tls/$(sha256sum "$live/fullchain.pem" | cut -d' ' -f1)"
+cert="$dir/fullchain.pem"
+key="$dir/privkey.pem"
+if [[ -d $dir ]]; then
+    cmp "$cert" "$live/fullchain.pem"
+    cmp "$key" "$live/privkey.pem"
+else
+    tmp=$(mktemp -d /etc/mycarrier/tls/new.XXXXXX)
+    install -m600 "$live/fullchain.pem" "$live/privkey.pem" "$tmp/"
+    mv "$tmp" "$dir"
+fi
+if [[ $(postconf -h smtpd_tls_cert_file) == "$cert" && $(doveconf -h ssl_server_cert_file) == "$cert" ]]; then
+    exit 0
+fi
+files=(/etc/postfix/main.cf /etc/postfix/master.cf /etc/dovecot/dovecot.conf)
+backup=$(mktemp -d /etc/mycarrier/backup.XXXXXX)
+cp -a "${files[@]}" /etc/mycarrier/config.sha256 "$backup/"
+rollback() {
+    trap - EXIT
+    /usr/local/libexec/mycarrier-repair
+    systemctl reload-or-restart dovecot postfix
+    exit 1
+}
+printf '%s\n' "$backup" > /etc/mycarrier/pending.new
+mv /etc/mycarrier/pending.new /etc/mycarrier/pending
+sync -f /etc
+trap rollback EXIT
+postconf -e "smtpd_tls_cert_file = $cert" "smtpd_tls_key_file = $key"
+sed -i -e "s|^ssl_server_cert_file = .*|ssl_server_cert_file = $cert|" \
+       -e "s|^ssl_server_key_file = .*|ssl_server_key_file = $key|" /etc/dovecot/dovecot.conf
+[[ $(doveconf -h ssl_server_cert_file) == "$cert" && $(doveconf -h ssl_server_key_file) == "$key" ]]
+doveconf -n >/dev/null
+postfix check
+sha256sum "${files[@]}" > /etc/mycarrier/config.sha256
+sync -f /etc
+systemctl reload dovecot
+systemctl reload postfix
+systemctl is-active --quiet postfix
+systemctl is-active --quiet dovecot
+rm /etc/mycarrier/pending
+trap - EXIT
+sync -f /etc

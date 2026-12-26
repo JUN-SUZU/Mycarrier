@@ -1,0 +1,8 @@
+[Unit]
+Description=Check Mycarrier HTTP-01 renewal
+After=network-online.target postfix.service dovecot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/mycarrier-acme schedule
+SuccessExitStatus=40

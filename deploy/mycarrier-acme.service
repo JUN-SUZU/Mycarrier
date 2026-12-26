@@ -1,0 +1,11 @@
+[Unit]
+Description=Mycarrier ACME certificate request
+After=network-online.target mycarrier-repair.service
+
+[Service]
+Type=exec
+UMask=0077
+PrivateTmp=yes
+RuntimeMaxSec=40min
+ExecStart=/usr/local/libexec/mycarrier-acme worker
+ExecStopPost=/usr/local/libexec/mycarrier-acme recover

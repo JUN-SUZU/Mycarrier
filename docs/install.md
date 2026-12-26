@@ -9,7 +9,7 @@
 ```sh
 sudo apt update
 sudo apt install -y postgresql postgresql-client postfix dovecot-core dovecot-imapd \
-  dovecot-lmtpd dovecot-pgsql bind9-dnsutils ssl-cert openssl sudo curl
+  dovecot-lmtpd dovecot-pgsql bind9-dnsutils ssl-cert openssl ca-certificates certbot sudo curl
 sudo systemctl enable --now postgresql
 ```
 
@@ -60,9 +60,39 @@ sudo MC_ROOT=/srv/mycarrier MC_PORT=8788 ./deploy/install.sh mail.example.org 19
 
 既存の鍵を使う場合は「編集」から DNS 検査の期待値を開き、DKIM セレクターと公開鍵の TXT を保存します。引用符付きの複数行も貼り付けられます。秘密鍵は入力しないでください。外部鍵から新しい鍵へ移行する前に、既存の公開鍵の期待値を控えてから空欄に戻してください。
 
-## TLS と公開
+## Web 管理画面からの TLS 証明書取得
 
-インストール直後は Web、SMTP、Submission、IMAP をループバックだけで待ち受けます。ローカルで DNS、ルーティング、認証をテストし、サーバー FQDN に有効な証明書一式と秘密鍵を root が読めるパスに用意します。鍵は一般ユーザーから読めないようにします。公開切り替えは次のコマンドです。
+「サーバー」→「TLS 証明書」で、現在の発行者、有効期限、検証結果、更新方法を確認します。対象は初期設定で登録したサーバー FQDN です。管理画面は引き続き SSH トンネル経由で利用します。受信ドメイン追加のたびに証明書を取り直す必要はありません。
+
+1. サーバー FQDN の公開 A / AAAA が実際の転送先を指すことを確認します。既定の HTTP-01 では外部 TCP 80 をこのホストの TCP 80 に転送してください。通常時はポートを空けておきます。認証中だけ Certbot が応答します。管理画面を外部公開する必要はありません。
+2. 「認証をテスト」を選び、HTTP-01、登録用メールアドレス、[利用規約](https://letsencrypt.org/repository/)を確認し、同意のうえテストを開始します。Let’s Encrypt のステージング環境に接続し、現在の証明書は変更しません。画面を閉じても申請は継続します。
+3. テスト成功後、「証明書を取得・更新」で同じ手順を実行します。本番発行時はホスト名が証明書透明性ログに公開されます。更新時期前の管理済み証明書は再利用します。
+4. 反映後、発行者と有効期限、検証結果を確認します。HTTP-01 の自動更新時にも TCP 80 への転送が必要です。発行方法を切り替えた場合は実際の更新が行われるまで以前の更新方式が残ることがあります。
+
+DNS-01 を選ぶ場合、TCP 80 は不要です。画面に表示された名前と値の TXT レコードを DNS 事業者の画面で追加します。反映後に「TXT を確認して続行」を押します。確認できないときは、申請開始から30分の期限内に再確認します。完了後は今回の値だけを削除してください。認証テストと本番で別の値が必要になる場合があります。DNS-01 の更新は手動です。[認証方式の詳細](https://letsencrypt.org/docs/challenge-types/)と[Certbot の動作](https://eff-certbot.readthedocs.io/en/stable/using.html)も参照してください。
+
+### 既存環境でこの機能を追加する場合
+
+```sh
+sudo apt install certbot
+cargo build --release --locked
+sudo ./deploy/install-acme.sh
+sudo install -m755 target/release/mycarrier /usr/local/bin/mycarrier.new
+sudo mv /usr/local/bin/mycarrier.new /usr/local/bin/mycarrier
+sudo systemctl restart mycarrier
+```
+
+## メールサービスの公開
+
+**証明書の取得だけではメールの待受範囲は変わりません。** 全インターフェースで SMTP、Submission、IMAP を公開する場合に限り、ファイアウォールを設定して以下を実行します。Web で取得した証明書をそのまま使う例です。
+
+```sh
+sudo ./deploy/configure.sh public "$(sudo postconf -h smtpd_tls_cert_file)" "$(sudo postconf -h smtpd_tls_key_file)"
+```
+
+外部で管理する証明書を使う場合は、次の例のパスを実際のものに置き換えます。
+
+秘密鍵は root だけが読めるようにします。
 
 ```sh
 sudo ./deploy/configure.sh public /etc/letsencrypt/live/mail.example.org/fullchain.pem \
@@ -70,6 +100,6 @@ sudo ./deploy/configure.sh public /etc/letsencrypt/live/mail.example.org/fullcha
 sudo ss -ltnp
 ```
 
-この操作はメールサービスを再起動します。証明書のホスト名・期限・鍵の対応を検査します。証明書チェーンの信頼性は別途確認してください。TCP 25 は SMTP と任意の STARTTLS、587 は認証付き STARTTLS、993 は IMAPS、143 は IMAP STARTTLS 用です。必要なポートだけを開放します。メールクライアントのユーザー名はログインアドレス全体です。管理ポートは公開しません。証明書更新後は管理画面の「サーバー」から設定を反映します。
+この操作はメールサービスを再起動します。証明書のホスト名・期限・鍵の対応を検査します。証明書チェーンの信頼性は別途確認してください。TCP 25 は SMTP と任意の STARTTLS、587 は認証付き STARTTLS、993 は IMAPS、143 は IMAP STARTTLS 用です。必要なポートだけを開放します。メールクライアントのユーザー名はログインアドレス全体です。管理ポートは公開しません。外部管理の証明書を更新した後は管理画面の「サーバー」から設定を反映します。
 
 ローカルに戻す場合は `sudo ./deploy/configure.sh local /etc/dovecot/private/dovecot.pem /etc/dovecot/private/dovecot.key` を実行します。サービスの接続設定を再生成する間にアカウントの削除や復元を実行しないでください。

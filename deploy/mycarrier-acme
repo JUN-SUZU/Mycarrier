@@ -1,0 +1,155 @@
+#!/bin/bash
+# Only status, start, confirm and cancel are allowed through sudo. The worker
+# and Certbot hook run independently of the HTTP connection and Mycarrier.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 077
+cd /
+base=/etc/mycarrier/acme
+job=/run/mycarrier-acme
+unit=mycarrier-acme.service
+host=$(postconf -h myhostname)
+[[ $host =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ && ${#host} -le 253 ]]
+install -d -m700 "$job" "$base"
+stage() {
+    printf '%s\n' "$1" > "$job/phase.new"
+    mv "$job/phase.new" "$job/phase"
+}
+in_progress() {
+    case $(systemctl show -p ActiveState --value "$unit") in
+        inactive|failed) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+gate() {
+    exec 8>/run/mycarrier-acme.lock
+    flock -w 5 8 || exit 40
+}
+certificate=$(postconf -h smtpd_tls_cert_file)
+policy="$base/renewal/$host.conf"
+managed_method() {
+    if [[ $certificate == /etc/mycarrier/tls/*/fullchain.pem && -f $policy ]]; then
+        if grep -Eq '^authenticator *= *standalone *$' "$policy"; then echo http; else echo dns; fi
+    else
+        echo external
+    fi
+}
+case "$1" in
+    status)
+        gate
+        phase=$(cat "$job/phase" 2>/dev/null || echo idle)
+        case "$phase" in
+            starting|authorizing|dns_wait|validating|deploying|cancelling)
+                if ! in_progress; then phase=interrupted; fi ;;
+        esac
+        printf 'phase=%s\nhost=%s\nmethod=%s\n' "$phase" "$host" "$(managed_method)"
+        if [[ -e $job/request ]]; then
+            awk 'NR==1 {print "mode=" $0} NR==2 {print "challenge=" $0} NR==3 {print "job=" $0}' "$job/request"
+        fi
+        if [[ $phase == dns_wait ]]; then printf 'txt=%s\n' "$(<"$job/txt")"; fi
+        if [[ -x /usr/bin/certbot ]]; then echo ready=yes; fi
+        if systemctl is-active --quiet mycarrier-renew.timer; then echo timer=yes; fi
+        if [[ -f $certificate ]]; then
+            openssl x509 -in "$certificate" -noout -enddate -dateopt iso_8601 -issuer || :
+            if openssl verify -purpose sslserver -verify_hostname "$host" -untrusted "$certificate" "$certificate" >/dev/null 2>&1; then
+                echo trusted=yes
+            fi
+            if ! openssl x509 -in "$certificate" -noout -checkend 2592000 >/dev/null; then echo expiring=yes; fi
+        fi
+        ;;
+    start|schedule)
+        gate
+        if in_progress; then exit 40; fi
+        if [[ $1 == schedule ]]; then
+            [[ $(managed_method) == http ]] || exit 0
+            mode=renew
+            method=http
+            email=
+        else
+            read -r requested mode method email
+            [[ $requested == "$host" && $mode =~ ^(test|issue)$ && $method =~ ^(dns|http)$ ]] || exit 41
+            [[ $email =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$ && ${#email} -le 254 ]] || exit 41
+        fi
+        [[ -x /usr/bin/certbot ]] || exit 42
+        sha256sum --check --status /etc/mycarrier/config.sha256 || exit 43
+        # No web-supplied flags, executable paths, CA URLs or hooks.
+        printf '%s\n' "$mode" "$method" "$(< /proc/sys/kernel/random/uuid)" "$email" "$host" > "$job/request"
+        rm -f "$job/confirm" "$job/cancel" "$job/txt"
+        stage starting
+        systemctl start "$unit"
+        ;;
+    confirm|cancel)
+        gate
+        read -r id
+        [[ -f $job/request && $id == "$(sed -n 3p "$job/request")" &&
+            $(<"$job/phase") == dns_wait ]] && in_progress || exit 40
+        if [[ $1 == confirm ]]; then
+            dig -r +time=3 +tries=1 +short "_acme-challenge.$host." TXT |
+                grep -Fx "\"$(<"$job/txt")\"" >/dev/null || exit 44
+            stage validating
+        else
+            stage cancelling
+        fi
+        touch "$job/$1"
+        ;;
+    auth)
+        [[ ${CERTBOT_IDENTIFIER:-${CERTBOT_DOMAIN:-}} == "$host" &&
+            $CERTBOT_VALIDATION =~ ^[A-Za-z0-9_-]{43}$ ]]
+        printf '%s\n' "$CERTBOT_VALIDATION" > "$job/txt"
+        stage dns_wait
+        for ((i=0;i<1800;i++)); do
+            [[ ! -e $job/cancel ]] || exit 1
+            [[ ! -e $job/confirm ]] || exit 0
+            sleep 1
+        done
+        stage timed_out
+        exit 1
+        ;;
+    recover)
+        # Invoked by systemd even when a worker was killed during activation.
+        [[ -e $job/phase && $(<"$job/phase") == deploying ]] || exit 0
+        exec 9>/run/mycarrier-control.lock
+        flock -w 60 9
+        if [[ -e /etc/mycarrier/pending ]]; then
+            /usr/local/libexec/mycarrier-repair
+            systemctl try-reload-or-restart dovecot postfix
+        fi
+        stage interrupted
+        ;;
+    worker)
+        mapfile -t args < "$job/request"
+        mode=${args[0]}
+        method=${args[1]}
+        [[ ${args[4]} == "$host" ]]
+        # Certbot switches this standard endpoint to staging for --dry-run.
+        options=(--server https://acme-v02.api.letsencrypt.org/directory
+                 --non-interactive --no-directory-hooks --cert-name "$host" --config-dir "$base"
+                 --work-dir /var/lib/mycarrier-certbot --logs-dir /var/log/mycarrier-certbot)
+        stage authorizing
+        if [[ $mode == renew ]]; then
+            [[ $(managed_method) == http ]]
+            options=(renew "${options[@]}")
+        else
+            options=(certonly "${options[@]}" -d "$host" --key-type rsa --rsa-key-size 2048 --agree-tos "--email=${args[3]}" --keep-until-expiring)
+            if [[ $mode == test ]]; then options+=(--dry-run); fi
+            if [[ $method == dns ]]; then
+                options+=(--manual --preferred-challenges dns --manual-auth-hook "/usr/local/libexec/mycarrier-acme auth")
+            else
+                options+=(--standalone --preferred-challenges http --http-01-port 80)
+            fi
+        fi
+        if ! /usr/bin/certbot "${options[@]}" > "$job/certbot.log" 2>&1; then
+            if [[ -e $job/cancel ]]; then stage cancelled; exit 0; fi
+            if [[ $(<"$job/phase") == timed_out ]]; then exit 1; fi
+            if grep -Eqi 'too many|rateLimited' "$job/certbot.log"; then stage rate_limited
+            elif grep -Eqi 'bind TCP port|address already in use' "$job/certbot.log"; then stage port_busy
+            else stage authorization_failed; fi
+            exit 1
+        fi
+        if [[ $mode == test ]]; then stage tested; exit 0; fi
+        stage deploying
+        if ! /usr/local/libexec/mycarrier-activate; then stage deployment_failed; exit 1; fi
+        stage installed
+        ;;
+    *) exit 2 ;;
+esac

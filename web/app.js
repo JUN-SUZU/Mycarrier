@@ -40,6 +40,7 @@ function notify(text) {
   timer = setTimeout(()=>n.hidden=true,4500);
 }
 function logout() {
+  clearTimeout(tlsTimer);
   token = '';
   dialog.close();
   $('#shell').hidden = true;
@@ -133,10 +134,92 @@ function draw(){
       break;
     case 'server':
       html = title('サービスの状態と共通設定')+services()+
-        `<section class="panel pad"><h2>メールサーバー</h2><p>${esc(server.hostname)}　${esc(server.ips.join(' / '))}</p><h2>接続設定の検証と再読み込み</h2><p>アカウント、ドメイン、ルールは保存時に反映されます。Postfix と Dovecot の接続設定を検証して両サービスに再読み込みさせます。</p>${btn('apply','設定を反映','','primary',statusData.standalone)}</section>`;
+        `<section id="tls" class="panel pad">証明書を確認しています…</section><section class="panel pad"><h2>メールサーバー</h2><p>${esc(server.hostname)}　${esc(server.ips.join(' / '))}</p><h2>接続設定の検証と再読み込み</h2><p>アカウント、ドメイン、ルールは保存時に反映されます。Postfix と Dovecot の接続設定を検証して両サービスに再読み込みさせます。</p>${btn('apply','設定を反映','','primary',statusData.standalone)}</section>`;
   }
   $('#page').innerHTML=html;
   if(page==='rules') bindRules();
+  clearTimeout(tlsTimer);
+  if(page==='server') loadTls();
+}
+const tlsPhases={
+  starting:'申請を開始しています…',
+  authorizing:'Let’s Encrypt でドメインを認証しています…',
+  dns_wait:'DNS に次の TXT レコードを登録してから、30分以内に認証を続けてください。',
+  validating:'TXT を確認しました。認証結果を待っています…',
+  deploying:'証明書を検証し、Postfix と Dovecot に反映しています…',
+  cancelling:'認証を中止しています…',
+  cancelled:'認証を中止しました。',
+  tested:'テストに成功しました。本番証明書を取得するには「証明書を取得・更新」を選んでください。',
+  installed:'取得・更新の確認と反映が完了しました。',
+  timed_out:'DNS 認証の待ち時間を超えました。再申請してください。',
+  interrupted:'認証処理が停止しました。サーバーログを確認してください。',
+  rate_limited:'発行回数の制限に達しました。再試行可能な時刻をサーバーログで確認してください。',
+  port_busy:'TCP 80 は他のサービスが使用中です。DNS 認証も利用できます。',
+  authorization_failed:'認証または取得に失敗しました。DNS、外部からの到達性、Certbot のログを確認してください。',
+  deployment_failed:'証明書の反映に失敗しました。メール設定とサービスのログを確認し、原因の解消後に再実行してください。'
+};
+let tlsTimer;
+async function loadTls(){
+  clearTimeout(tlsTimer);
+  const card=$('#tls');
+  if(!card||!token) return;
+  try{
+    const info=await api('tls');
+    if(!card.isConnected) return;
+    const {phase,certificate:c,dns}=info;
+    const busy=['starting','authorizing','validating','deploying','cancelling','dns_wait'].includes(phase);
+    const stateText=tlsPhases[phase]||'';
+    const method=c?.method==='external'?'管理対象外':c?.auto_renew?'自動更新あり':'手動更新';
+    card.innerHTML=`<div class="tools"><h2>TLS 証明書</h2>${c?.trusted?tag('検証済み','good'):tag('信頼性または名前を要確認','bad')}${c?.expiring?tag('有効期限まで30日以内','bad'):''}</div>
+      <p>${esc(info.hostname||state.server.hostname)} · Postfix / Dovecot</p>
+      <dl class="tlsInfo"><div><dt>発行者</dt><dd>${esc(c?.issuer||'不明')}</dd></div>
+        <div><dt>有効期限</dt><dd>${c?.expires_at?when(c.expires_at.replace(' ','T')):'不明'}</dd></div>
+        <div><dt>更新方法</dt><dd>${method}</dd></div></dl>
+      <h3>Let’s Encrypt</h3>
+      <p role="status">${esc(stateText||'メールサーバーのホスト名で認証し、証明書を取得します。')}</p>`;
+    if(!info.ready){
+      card.insertAdjacentHTML('beforeend','<p>この環境では証明書の申請が無効です。Certbot と管理サービスを確認してください。</p>');
+    } else if(dns){
+      card.insertAdjacentHTML('beforeend',`<label>TXT レコード名<input readonly value="${esc(dns.name)}"></label>
+        <label>TXT 値<input readonly value="${esc(dns.value)}"></label>
+        <div class="tools">${btn('tls-confirm','TXT を確認して続行',info.job,'primary')}${btn('tls-cancel','中止',info.job)}</div>`);
+      card.querySelectorAll('input').forEach(input=>input.onclick=()=>input.select());
+    } else if(!busy){
+      card.insertAdjacentHTML('beforeend',`<div class="tools">${btn('tls-request','認証をテスト','test')}${btn('tls-request','証明書を取得・更新','issue','primary')}</div>`);
+    }
+    if(info.challenge==='dns' && !busy) card.insertAdjacentHTML('beforeend','<p>今回の認証用 TXT は削除できます。</p>');
+    if(busy) tlsTimer=setTimeout(loadTls,phase==='dns_wait'?12000:3000);
+  }catch(err){
+    card.textContent=err.message;
+  }
+}
+async function tlsAction(action,data){
+  if(pending) return;
+  pending=true;
+  $('#submit').disabled=true;
+  try{
+    await api('tls/'+action,'POST',data);
+    dialog.close();
+    await loadTls();
+  }finally{pending=false;$('#submit').disabled=false;}
+}
+function requestTls(mode){
+  const test=mode==='test';
+  show(test?'Let’s Encrypt 認証テスト':'証明書の取得・更新',
+    `<p><strong>${esc(state.server.hostname)}</strong></p>
+    <p>${test?'ステージング環境で試します。現在の証明書は変更しません。':'本番環境に申請します。証明書の発行時にはホスト名が公開ログに記録されます。更新時期前の証明書は再利用します。'}</p>
+    <label>認証方式<select name="challenge"><option value="http">HTTP-01（自動更新）</option><option value="dns">DNS-01（手動更新）</option></select></label>
+    <p id="tlsHint"></p>`+
+    field('email','ACME アカウント登録用メールアドレス','','email')+
+    `<label><input type="checkbox" required name="agree"> <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">Let’s Encrypt 利用規約</a> に同意します</label>
+    <small>メールサービスの待受アドレスと管理画面の公開範囲は変更しません。</small>`,
+    f=>tlsAction('start',{mode,challenge:f.get('challenge'),email:f.get('email'),agree:f.has('agree')}),
+    test?'テスト開始':'取得してメールサービスに反映');
+  const choice=$('[name=challenge]');
+  choice.onchange=()=>$('#tlsHint').textContent=choice.value==='http'
+    ?'認証中のみ TCP 80 で応答します。更新時にも外部からこのサーバーへの転送が必要です。'
+    :'申請後に表示する TXT を DNS に手動登録してください。更新時も同じ作業が必要です。';
+  choice.onchange();
 }
 function bindRules(){
   $('#test').onsubmit=async e=>{
@@ -320,6 +403,9 @@ document.addEventListener('click',async e=>{
       case 'browse':return await browse(id);
       case 'prev':case 'next':return await browse(id,+$('#fields').dataset.offset+(op==='next'?20:-20));
       case 'up':case 'down':return await reorder(+id,+id+(op==='up'?-1:1));
+      case 'tls-request':return requestTls(id);
+      case 'tls-confirm':return await tlsAction('confirm',{job:id});
+      case 'tls-cancel':return await tlsAction('cancel',{job:id});
       case 'apply':return await change('apply','POST');
       case 'delete':{
         const k=page,v=byId(k,id);

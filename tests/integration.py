@@ -107,6 +107,13 @@ def test():
     token = (root / "token").read_text().strip()
     web.request("GET", "/api/state", headers={"Authorization": "Bearer " + token})
     assert json.load(web.getresponse()) == request()
+    assert request("GET", "tls") == {"ready": False, "phase": "disabled"}
+    tls = dict(email="ops@example.org", challenge="http", mode="test", agree=True)
+    request("POST", "tls/start", {**tls, "agree": False}, 400)
+    request("POST", "tls/start", {**tls, "hostname": "other.example.org"}, 400)
+    request("POST", "tls/start", tls, 412, 0)
+    request("POST", "tls/start", tls, 503)
+    request("POST", "tls/confirm", {"job": "invalid"}, 400)
     assert (root / "api").stat().st_mode & 0o777 == 0o660
     did = request("POST", "domains", {"name": "Example.org"})["id"]
     test_dkim(did)

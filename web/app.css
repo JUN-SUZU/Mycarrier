@@ -112,3 +112,8 @@ pre{white-space:pre-wrap;font-size:12px}
 .keyParts code{display:block;margin-top:6px;word-break:break-all;white-space:pre-wrap;font-size:13px}
 .keyParts button{padding:3px 9px}
 #copyResult{min-height:30px;color:#147456;margin:4px 0;font-size:13px}
+.tlsInfo{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:16px;background:#f6f8fd;border-radius:10px;margin-bottom:20px}
+.tlsInfo dt{font-size:12px;color:var(--muted)}
+.tlsInfo dd{margin:3px 0 0;overflow-wrap:anywhere;font-weight:600}
+#tls p{overflow-wrap:anywhere}
+#tls input{font-family:monospace}

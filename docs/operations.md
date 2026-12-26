@@ -66,3 +66,22 @@ sudo -u mycarrier /usr/local/bin/mycarrier export-dkim example.org news /run/myc
 署名ソフトの手順に従って秘密鍵を配置し、作業用ファイルを削除してください。更新時は使用中の秘密鍵を確保し、既存の署名を検証できる期間は古い DNS レコードを残してください。Mycarrier の「鍵ペアを削除」後、新しいセレクターで作成・公開し、DNS の反映を確認してから署名ソフトを切り替えます。Mycarrier で削除した鍵はゴミ箱に入りません。外部の DNS や出力済みのファイルには影響しません。
 
 形式の根拠は [RFC 8301 §3.2](https://www.rfc-editor.org/rfc/rfc8301#section-3.2)、[RFC 6376 §3.6.2.2](https://www.rfc-editor.org/rfc/rfc6376#section-3.6.2.2)、[RFC 1035 §3.3](https://www.rfc-editor.org/rfc/rfc1035#section-3.3) を参照してください。
+
+## Let’s Encrypt の運用
+
+Web とソケット API は同じ Rust 処理を通り、固定の sudo 操作だけを呼びます。ジョブは mycarrier-acme.service が実行します。申請内容の一時ファイルと直近の状態は root 専用の /run/mycarrier-acme に保存し、OS 再起動で消えます。既存証明書と更新設定は再起動後も維持されます。Certbot の管理領域は /etc/mycarrier/acme、サービスへの配備先は /etc/mycarrier/tls です。どちらも秘密鍵を含むので、バックアップのアクセス権と暗号化を徹底してください。
+
+mycarrier-renew.timer は1日2回、ランダムな遅延を加えて更新時期を確認します。Mycarrier が管理する HTTP-01 証明書だけを対象とし、Certbot の更新判定に従います。ディストリビューション標準の certbot.timer は別の設定ディレクトリを扱います。DNS-01 と外部管理の証明書には期限を監視して手動で対応してください。
+
+証明書反映時は管理ロックを取り、サーバー名と証明書チェーン、秘密鍵との対応、設定ファイルのハッシュを検査します。証明書と秘密鍵を世代別に保存し、両サービスのパスを更新して再読み込みします。待受設定は維持します。処理中に失敗した場合は旧設定を復元します。発行だけ成功して反映できなかったときは原因を取り除いて「証明書を取得・更新」を再実行します。更新時期が来るまで発行済み証明書を再利用します。既存のバックアップが参照する証明書を削除しないでください。
+
+```sh
+sudo systemctl list-timers mycarrier-renew.timer
+sudo journalctl -u mycarrier-acme -u mycarrier-renew --since today
+sudo tail -n 50 /var/log/mycarrier-certbot/letsencrypt.log
+sudo sha256sum --check /etc/mycarrier/config.sha256
+sudo postconf -h smtpd_tls_cert_file
+sudo doveconf -h ssl_server_cert_file
+```
+
+HTTP-01 に失敗した場合は A / AAAA の転送先、TCP 80 の外部到達性、他プロセスの待受、認証局への HTTPS 接続を確認してください。DNS-01 の場合は指定された TXT を今回の値と照合してください。ログには連絡先や認証情報が含まれる可能性があります。ログをそのまま共有しないでください。

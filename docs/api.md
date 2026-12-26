@@ -46,6 +46,10 @@ sudo curl -fsS --unix-socket "$socket" -H 'Content-Type: application/json' \
 | POST | /test | `{"address":"sales@example.org"}`。実メールは送信しません |
 | GET | /trash/{id}/messages/{offset} | ゴミ箱内のメール原文の先頭を閲覧。0件目から最大20件ずつ |
 | POST | /trash/{id}/restore | email と password。未使用のアドレスで新規アカウントとして復元 |
+| GET | /tls | メールサーバーの証明書と直近の認証処理の状態 |
+| POST | /tls/start | Let’s Encrypt の認証テストまたは本番の取得・更新を開始 |
+| POST | /tls/confirm | DNS-01 の TXT を照会して認証を続行 |
+| POST | /tls/cancel | TXT 登録待ちの申請を中止 |
 | POST | /apply | 本文なし。サービス設定の検査と再読み込み |
 
 ### state の例
@@ -120,6 +124,30 @@ POST の成功応答は version、ドメインの id、dkim_record を含みま�
 | multiline | 各要素を二重引用符で囲み LF で連結した文字列。1件の TXT レコードに使用 |
 
 dns.dkim の手動登録では、1行の TXT 全文と、各部分を二重引用符で囲んだ複数行を受け付けます。各部分は255バイト以内です。保存時に結合します。
+
+### TLS 証明書
+
+`POST /api/tls/start` の入力例です。
+
+```json
+{"mode":"test","challenge":"http","email":"ops@example.org","agree":true}
+```
+
+mode は test（ステージングでの認証テスト）か issue（本番取得・更新と反映）、challenge は http（HTTP-01）か dns（手動 DNS-01）です。email はアカウント登録用で、既存のアカウント連絡先の変更には使いません。agree は管理者が [Let’s Encrypt の規約](https://letsencrypt.org/repository/) を確認し、同意した場合にだけ true を送ります。ホスト名はサーバー設定に固定です。
+
+3つの POST は If-Match 必須で、受理時に 200 と `{"version":4,"tls":{...}}` を返します。version は変わりません。処理は非同期です。成功判定には GET /api/tls の phase を使ってください。応答には hostname、ready、job（実行ごとの UUID）、mode（自動更新では renew）、challenge、phase、dns、certificate が含まれます。起動後に処理がなければ job、mode、challenge は null です。検証用の standalone モードは ready=false、phase=disabled です。
+
+| phase | 意味 |
+|---|---|
+| idle | 待機中 |
+| starting、authorizing、validating、deploying、cancelling | 開始、認証、TXT 確認後の認証、反映、中止の処理中 |
+| dns_wait | dns.name と dns.value を TXT に登録後、confirm または cancel に `{"job":"現在のUUID"}` を送信 |
+| tested | テスト成功。証明書は変更なし |
+| installed | 本番取得または更新判定と反映が完了。既存証明書を再利用した場合を含む |
+| cancelled、timed_out、interrupted | 中止、TXT 待ち期限超過、サービス停止などによる中断 |
+| authorization_failed、rate_limited、port_busy、deployment_failed | 認証・取得失敗、回数制限、ポート使用中、反映失敗 |
+
+dns は登録待ち以外では null です。証明書の情報は certificate.issuer（発行者）、expires_at（UTC）、trusted（ホスト名・信頼チェーン検証）、expiring（期限まで30日以内）、method（http / dns / external）、auto_renew（自動更新が有効）です。秘密鍵とアカウント情報は返しません。実行中の二重申請、古い job、未反映の TXT は 409 です。認証失敗時は[運用手順](operations.md)を確認してください。
 
 ### エラー
 

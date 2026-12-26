@@ -3,6 +3,7 @@ mod dns;
 mod manage;
 mod routing;
 mod storage;
+mod tls;
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -127,6 +128,7 @@ async fn dispatch(
             }
             Ok(data)
         }
+        ("GET", "tls") => app.tls_status().await,
         ("GET", "status") => {
             let (postfix, dovecot) = tokio::join!(active("postfix"), active("dovecot"));
             let db = app.pool.get().await?;
