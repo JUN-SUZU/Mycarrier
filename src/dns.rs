@@ -53,6 +53,11 @@ impl Policy {
 
     fn records(self, domain: &str, host: &str, ips: &[IpAddr]) -> Vec<Record> {
         let mut records = vec![Record::new("MX", domain, format!("10 {host}."))];
+        records.push(Record::new(
+            "Autoconfig",
+            &format!("autoconfig.{domain}"),
+            format!("{host}."),
+        ));
         for family in ["A", "AAAA"] {
             let expected = ips
                 .iter()
@@ -125,6 +130,7 @@ impl Record {
     fn kind(&self) -> &str {
         match self.label {
             "MX" | "PTR" | "A" | "AAAA" => self.label,
+            "Autoconfig" => "CNAME",
             _ => "TXT",
         }
     }

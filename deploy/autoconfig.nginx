@@ -1,0 +1,16 @@
+# This socket only serves public XML. Do not forward the query or client credentials.
+access_log off;
+error_log /var/log/nginx/mycarrier-error.log crit;
+server_tokens off;
+client_max_body_size 1k;
+location ~ ^/(?:\.well-known/autoconfig/)?mail/config-v1\.1\.xml$ {
+    limit_except GET { deny all; }
+    limit_req zone=mc_discovery burst=20 nodelay;
+    set $args "";
+    proxy_pass_request_headers off;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host $host;
+    proxy_pass http://unix:/run/mycarrier-web/public.sock:$uri;
+}
+location / { return 404; }

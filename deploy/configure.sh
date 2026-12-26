@@ -9,8 +9,7 @@ exec 9>/run/mycarrier-control.lock
 flock -w 60 9
 /usr/local/libexec/mycarrier-repair
 units=(dovecot postfix)
-if [[ $1 == smtp-only ]]; then
-    units=(postfix)
+if [[ $1 == smtp-only || $1 == standard ]]; then
     sha256sum --check --status /etc/mycarrier/config.sha256
     addr=${2:?local IPv4 address or loopback-only}
     pf=loopback-only
@@ -20,20 +19,34 @@ if [[ $1 == smtp-only ]]; then
             grep -Fx -- "$addr" >/dev/null || { echo "IPv4 address not assigned" >&2; exit 2; }
         pf="127.0.0.1, [::1], $addr"
     fi
+    if [[ $1 == smtp-only ]]; then
+        units=(postfix)
+    else
+        dc=127.0.0.1
+        cert=$(postconf -h smtpd_tls_cert_file)
+        key=$(postconf -h smtpd_tls_key_file)
+        [[ $cert == "$(doveconf -h ssl_server_cert_file)" && $key == "$(doveconf -h ssl_server_key_file)" ]]
+        if [[ $addr != loopback-only ]]; then
+            openssl verify -purpose sslserver -verify_hostname "$host" -untrusted "$cert" "$cert"
+            dc="127.0.0.1, $addr"
+        fi
+    fi
 else
     cert=${2:?certificate path}
     key=${3:?private key path}
-    for p in "$cert" "$key" "$MC_ROOT"; do
-        [[ $p =~ ^/[a-zA-Z0-9_./-]+$ && -e $p ]]
-    done
     case "$1" in
         local) pf=loopback-only; dc=127.0.0.1 ;;
         public)
             openssl x509 -in "$cert" -noout -checkhost "$host" | grep -F 'does match'
             openssl x509 -in "$cert" -noout -checkend 0
             pf=all; dc='*, ::' ;;
-        *) echo 'choose local, public or smtp-only' >&2; exit 2 ;;
+        *) echo 'choose local, public, standard or smtp-only' >&2; exit 2 ;;
     esac
+fi
+if [[ $1 != smtp-only ]]; then
+    for p in "$cert" "$key" "$MC_ROOT"; do
+        [[ $p =~ ^/[a-zA-Z0-9_./-]+$ && -e $p ]]
+    done
     cmp <(openssl x509 -in "$cert" -noout -pubkey) <(openssl pkey -in "$key" -pubout)
 fi
 files=(/etc/postfix/main.cf /etc/postfix/master.cf /etc/dovecot/dovecot.conf)
@@ -86,8 +99,12 @@ sha256sum "${files[@]}" > /etc/mycarrier/config.sha256
 sync -f /etc
 systemctl start "${units[@]}"
 for unit in "${units[@]}"; do systemctl is-active --quiet "$unit"; done
-if [[ $1 == smtp-only && $pf != loopback-only ]]; then
-    ss -H -ltn 'sport = :25' | awk '{print $4}' | grep -Fx "$addr:25" >/dev/null
+if [[ ( $1 == smtp-only || $1 == standard ) && $pf != loopback-only ]]; then
+    ports=(25)
+    if [[ $1 == standard ]]; then ports+=(587 993); fi
+    for port in "${ports[@]}"; do
+        ss -H -ltn "sport = :$port" | awk '{print $4}' | grep -Fx "$addr:$port" >/dev/null
+    done
 fi
 rm /etc/mycarrier/pending
 trap - EXIT

@@ -217,7 +217,7 @@ function requestTls(mode){
     test?'テスト開始':'取得してメールサービスに反映');
   const choice=$('[name=challenge]');
   choice.onchange=()=>$('#tlsHint').textContent=choice.value==='http'
-    ?'認証中のみ TCP 80 で応答します。更新時にも外部からこのサーバーへの転送が必要です。'
+    ?'認証と更新には外部から TCP 80 への転送が必要です。Autoconfig 導入時は nginx 経由で認証します。'
     :'申請後に表示する TXT を DNS に手動登録してください。更新時も同じ作業が必要です。';
   choice.onchange();
 }
@@ -353,6 +353,7 @@ async function dns(id){
   $('#fields').innerHTML=table(['種類 / 名前','期待値','現在値','判定'],rows.map(r=>[
     esc(r.label)+'<br><small>'+esc(r.name)+' · '+r.type+'</small>',esc(r.expected.join(' / ')||'—'),esc(r.actual?.join(' / ')||'—'),
     tag(statuses[r.status],r.status==='ok'?'good':r.status==='optional'?'':'bad')]))+
+    `<p>Thunderbird 用の CNAME を登録し、Autoconfig を有効にすると <a href="https://autoconfig.${esc(d.name)}/mail/config-v1.1.xml" target="_blank" rel="noreferrer">設定 XML</a> を取得できます。受信は IMAP 993、送信は SMTP 587 です。別名で受信する場合はユーザー名にログイン用メールアドレスを指定してください。</p>`+
     '<p>TXT は期待値と比較します。MTA-STS は別途 HTTPS ポリシーの公開が必要です。</p>'+btn('dkim','DKIM 鍵',id);
 }
 async function browse(id,offset=0){

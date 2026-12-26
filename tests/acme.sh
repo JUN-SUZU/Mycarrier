@@ -18,6 +18,7 @@ cd /tmp/lab
 for file in mycarrier-activate mycarrier-acme repair-config; do
     sed -e 's|/etc/mycarrier|/tmp/config|g' -e 's|PATH=/usr/sbin|PATH=/tmp/bin:/usr/sbin|' \
         -e 's|https://acme-v02.api.letsencrypt.org/directory|https://localhost:14000/dir|' \
+        -e 's/options=(renew /options=(renew --force-renewal --no-random-sleep-on-renew /' \
         -e 's|dig -r|dig @127.0.0.1 -p 8053 -r|' "$repo/deploy/$file" > "/usr/local/libexec/$file"
 done
 mv /usr/local/libexec/repair-config /usr/local/libexec/mycarrier-repair
@@ -70,9 +71,23 @@ unlink /tmp/fail-reload
 "$acme" status
 [[ $(<"$job/phase") == installed && $(postconf -h inet_interfaces) == loopback-only ]]
 [[ $(postconf -h smtpd_tls_cert_file) == "$(doveconf -h ssl_server_cert_file)" ]]
+# Switch from standalone to the shared webroot without releasing TCP 80.
+mkdir -p /var/lib/mycarrier-web
+echo 127.0.0.1 > /tmp/config/autoconfig-ip
+python3 -m http.server 80 --bind :: --directory /var/lib/mycarrier-web >/tmp/web.log 2>&1 &
+before=$(postconf -h smtpd_tls_cert_file)
 "$acme" schedule
 [[ $(head -n1 "$job/request") == renew ]]
 "$acme" worker
+[[ $(postconf -h smtpd_tls_cert_file) != "$before" ]]
+"$acme" start <<<"$host test http ops@example.org"
+"$acme" worker
+[[ $(<"$job/phase") == tested ]]
+setup web.example.org
+"$acme" start <<<"$host issue http ops@example.org"
+"$acme" worker
+"$acme" status | grep -Fx method=http
+grep -q '/.well-known/acme-challenge/' /tmp/web.log
 setup other.example.org
 "$acme" start <<<"$host issue dns ops@example.org"
 "$acme" worker &

@@ -1,0 +1,11 @@
+[Unit]
+Description=Synchronize Thunderbird Autoconfig certificates and nginx hosts
+After=network-online.target mycarrier.service nginx.service
+Wants=network-online.target nginx.service
+
+[Service]
+Type=oneshot
+UMask=0077
+PrivateTmp=yes
+TimeoutStartSec=30min
+ExecStart=/usr/local/libexec/mycarrier-autoconfig

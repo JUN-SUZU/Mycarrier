@@ -32,6 +32,15 @@ userdb sql {
   query = SELECT '@ROOT@/live/' || mailbox AS home FROM mail_users WHERE address = '%{user}'
   iterate_query = SELECT address AS "user" FROM mail_users
 }
+service imap-login {
+  inet_listener imap {
+    listen = 127.0.0.1
+  }
+  inet_listener imaps {
+    port = 993
+    ssl = yes
+  }
+}
 service lmtp {
   unix_listener /var/spool/postfix/private/dovecot-lmtp {
     user = postfix

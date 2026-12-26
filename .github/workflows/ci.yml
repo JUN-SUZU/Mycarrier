@@ -16,14 +16,14 @@ jobs:
       - run: cargo test --locked
       - run: tests/integration.sh
       - run: |
-          for script in deploy/{install.sh,install-acme.sh,configure.sh,mycarrier-control,repair-config,mycarrier-acme,mycarrier-activate} tests/acme.sh; do
+          for script in deploy/{install.sh,install-acme.sh,install-autoconfig.sh,mycarrier-autoconfig,configure.sh,mycarrier-control,repair-config,mycarrier-acme,mycarrier-activate} tests/acme.sh; do
             bash -n "$script"
           done
           sudo visudo -cf deploy/sudoers
       - name: Package Linux x86_64
         run: |
           cargo build --release --locked
-          tar czf mycarrier-linux-x86_64.tar.gz target/release/mycarrier deploy README.md docs LICENSE
+          tar czf mycarrier-linux-x86_64.tar.gz target/release/mycarrier deploy README.md docs LICENSE tests/check-autoconfig.py
           sha256sum mycarrier-linux-x86_64.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:

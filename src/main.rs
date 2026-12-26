@@ -1,3 +1,4 @@
+mod autoconfig;
 mod dkim;
 mod dns;
 mod manage;
@@ -368,6 +369,10 @@ async fn main() -> Result<()> {
             }),
         )
         .layer(middleware::from_fn_with_state(app.clone(), secure));
+    let public = env::var_os("MC_AUTOCONFIG_SOCKET")
+        .map(|path| socket(FsPath::new(&path)))
+        .transpose()?;
+    let discovery = autoconfig::router(app.pool.clone());
     let maintenance = app.clone();
     tokio::spawn(async move {
         loop {
@@ -378,6 +383,12 @@ async fn main() -> Result<()> {
         }
     });
     tokio::select! {
+        r=async move {
+            match public {
+                Some(listener) => axum::serve(listener, discovery).await,
+                None => std::future::pending().await,
+            }
+        }=>r?,
         r=axum::serve(admin,api)=>r?,
         r=axum::serve(tcp,web)=>r?,
         r=routing::serve(maps,app)=>r?,

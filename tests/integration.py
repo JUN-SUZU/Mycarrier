@@ -8,6 +8,7 @@ import socket
 import subprocess
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 root = Path(os.environ["MC_ROOT"])
@@ -15,6 +16,7 @@ with socket.socket() as unused:
     unused.bind(("127.0.0.1", 0))
     port = unused.getsockname()[1]
 os.environ["MC_PORT"] = str(port)
+os.environ["MC_AUTOCONFIG_SOCKET"] = str(root / "public")
 
 
 def sql(query):
@@ -59,6 +61,52 @@ def lookup(query):
         sock.connect(str(root / "maps"))
         sock.sendall(f"{len(query)}:{query},".encode())
         return sock.recv(4096).decode().split(":", 1)[1][:-1]
+
+
+def discovery(host="autoconfig.example.org", path="/mail/config-v1.1.xml", status=200, method="GET"):
+    client = http.client.HTTPConnection("localhost", timeout=5)
+    client.sock = socket.socket(socket.AF_UNIX)
+    client.sock.connect(str(root / "public"))
+    client.request(method, path, headers={"Host": host})
+    res = client.getresponse()
+    body = res.read()
+    client.close()
+    assert res.status == status, (host, path, res.status)
+    if status == 200:
+        assert res.getheader("Content-Type").startswith("application/xml")
+        assert res.getheader("Cache-Control") == "no-store"
+        return body
+
+
+def test_discovery():
+    xml = discovery()
+    assert xml == discovery("AUTOCONFIG.EXAMPLE.ORG:443", "/mail/config-v1.1.xml?emailaddress=some%40example.org")
+    assert xml == discovery("example.org", "/.well-known/autoconfig/mail/config-v1.1.xml")
+    config = ET.fromstring(xml)
+    assert config.tag == "clientConfig" and config.get("version") == "1.1"
+    provider = config.find("emailProvider")
+    assert provider.get("id") == provider.findtext("domain") == "example.org"
+    for kind, proto, number, security in (("incoming", "imap", "993", "SSL"),
+                                          ("outgoing", "smtp", "587", "STARTTLS")):
+        server = provider.find(kind + "Server")
+        assert server.get("type") == proto
+        assert server.findtext("hostname") == "mx.example.org"
+        assert server.findtext("port") == number
+        assert server.findtext("socketType") == security
+        assert server.findtext("authentication") == "password-cleartext"
+        assert server.findtext("username") == "%EMAILADDRESS%"
+    for host in ["example.org", "autoconfig.unknown.test", "x@autoconfig.example.org"]:
+        discovery(host, status=404)
+    for path in ["/", "/api/state", "/app.js", "/api/tls"]:
+        discovery(path=path, status=404)
+    discovery(method="POST", status=405)
+    other = request("POST", "domains", {"name": "sub.example.org"})["id"]
+    assert b"<domain>sub.example.org</domain>" in discovery("autoconfig.sub.example.org")
+    request("PUT", "domains/" + other, {"name": "other.test"})
+    discovery("autoconfig.sub.example.org", status=404)
+    discovery("autoconfig.other.test")
+    request("DELETE", "domains/" + other)
+    discovery("autoconfig.other.test", status=404)
 
 
 def test_dkim(did):
@@ -116,6 +164,7 @@ def test():
     request("POST", "tls/confirm", {"job": "invalid"}, 400)
     assert (root / "api").stat().st_mode & 0o777 == 0o660
     did = request("POST", "domains", {"name": "Example.org"})["id"]
+    test_discovery()
     test_dkim(did)
     request("POST", "domains", {"name": "example.org"}, 409)
     request("POST", "domains", {"name": "mailbox.invalid"}, 400)

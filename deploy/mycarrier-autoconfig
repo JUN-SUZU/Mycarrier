@@ -1,0 +1,99 @@
+#!/bin/bash
+# Render nginx vhosts from registered domains. Reuse the operator's existing
+# Certbot account. Each CNAME has an independent certificate and renewal cycle.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 077
+cd /
+exec 9>/run/mycarrier-autoconfig.lock
+flock -w 5 9
+ip=$(</etc/mycarrier/autoconfig-ip)
+[[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+host=$(postconf -h myhostname)
+[[ $host =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ ]]
+base=/etc/mycarrier/acme
+root=/var/lib/mycarrier-web
+site=/etc/nginx/sites-enabled/mycarrier
+tmp=$(mktemp -d /etc/nginx/.mc.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/new" <<NGINX
+server_names_hash_bucket_size 512;
+limit_req_zone \$binary_remote_addr zone=mc_discovery:1m rate=5r/s;
+server {
+    listen $ip:80 default_server;
+    location ^~ /.well-known/acme-challenge/ {
+        root $root;
+        try_files \$uri =404;
+    }
+    include /etc/nginx/snippets/mycarrier.conf;
+}
+server {
+    listen $ip:443 ssl default_server;
+    ssl_reject_handshake on;
+    access_log off;
+    return 404;
+}
+NGINX
+
+vhost() {
+    local name=$1 cert=$2 key=$3
+    [[ -f $cert && -f $key && $cert =~ ^/[a-zA-Z0-9_./-]+$ && $key =~ ^/[a-zA-Z0-9_./-]+$ ]] || return 0
+    openssl x509 -in "$cert" -noout -checkhost "$name" | grep -F 'does match' >/dev/null || return 0
+    # Include the generation so nginx reloads even when live symlinks stay put.
+    cat >> "$tmp/new" <<NGINX
+server {
+    listen $ip:443 ssl;
+    server_name $name;
+    # $(sha256sum < "$cert" | cut -d' ' -f1)
+    ssl_certificate $cert;
+    ssl_certificate_key $key;
+    include /etc/nginx/snippets/mycarrier.conf;
+}
+NGINX
+}
+failed=0
+if [[ ${1:-} != bootstrap ]]; then
+    runuser -u mycarrier -- psql -XAt -v ON_ERROR_STOP=1 -d mycarrier \
+        -c "SELECT name FROM domains WHERE name ~ '^[a-z0-9.-]+$' ORDER BY name" > "$tmp/domains"
+    while read -r domain; do
+        [[ $domain =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ && $domain != *..* && ${#domain} -le 242 ]]
+        if [[ $domain == "$host" ]]; then
+            vhost "$host" "$(postconf -h smtpd_tls_cert_file)" "$(postconf -h smtpd_tls_key_file)"
+        fi
+        name="autoconfig.$domain"
+        [[ $name != "$host" ]] || continue
+        lineage="mc-$(printf %s "$name" | sha256sum | cut -d' ' -f1)"
+        live="$base/live/$lineage"
+        retry="$base/$lineage.attempt"
+        if ! openssl x509 -in "$live/cert.pem" -noout -checkend 2592000 >/dev/null 2>&1 &&
+           [[ ! -f $retry || -n $(find "$retry" -mmin +720 -print) ]] &&
+           [[ $(dig -r +time=3 +tries=1 +short "$name." CNAME | tr '[:upper:]' '[:lower:]') == "$host." ]]; then
+            # A manual DNS challenge may be waiting for the operator.
+            # In that case leave this name eligible for the next timer run.
+            exec 7>/run/mycarrier-certbot.lock
+            if ! flock -n 7; then
+                vhost "$name" "$live/fullchain.pem" "$live/privkey.pem"
+                continue
+            fi
+            touch "$retry"
+            if ! certbot certonly --non-interactive --no-directory-hooks --keep-until-expiring \
+                --config-dir "$base" --work-dir /var/lib/mycarrier-certbot --logs-dir /var/log/mycarrier-certbot \
+                --server https://acme-v02.api.letsencrypt.org/directory \
+                --webroot -w "$root" --cert-name "$lineage" -d "$name"; then
+                echo "Failed to obtain certificate for $name" >&2
+                failed=1
+            fi
+            exec 7>&-
+        fi
+        vhost "$name" "$live/fullchain.pem" "$live/privkey.pem"
+    done < "$tmp/domains"
+fi
+if ! cmp -s "$site" "$tmp/new"; then
+    if [[ -e $site ]]; then cp -a "$site" "$tmp/old"; fi
+    mv "$tmp/new" "$site"
+    if ! nginx -t || ! systemctl reload-or-restart nginx; then
+        if [[ -e $tmp/old ]]; then mv "$tmp/old" "$site"; else rm -f "$site"; fi
+        exit 1
+    fi
+fi
+exit "$failed"

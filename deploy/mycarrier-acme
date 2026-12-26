@@ -29,7 +29,7 @@ certificate=$(postconf -h smtpd_tls_cert_file)
 policy="$base/renewal/$host.conf"
 managed_method() {
     if [[ $certificate == /etc/mycarrier/tls/*/fullchain.pem && -f $policy ]]; then
-        if grep -Eq '^authenticator *= *standalone *$' "$policy"; then echo http; else echo dns; fi
+        if grep -Eq '^authenticator *= *(standalone|webroot) *$' "$policy"; then echo http; else echo dns; fi
     else
         echo external
     fi
@@ -134,10 +134,18 @@ case "$1" in
             if [[ $mode == test ]]; then options+=(--dry-run); fi
             if [[ $method == dns ]]; then
                 options+=(--manual --preferred-challenges dns --manual-auth-hook "/usr/local/libexec/mycarrier-acme auth")
+            fi
+        fi
+        if [[ $method == http ]]; then
+            if [[ -f /etc/mycarrier/autoconfig-ip ]]; then
+                options+=(--webroot -w /var/lib/mycarrier-web --preferred-challenges http)
             else
                 options+=(--standalone --preferred-challenges http --http-01-port 80)
             fi
         fi
+        # Serialize Certbot access with the Autoconfig certificate timer.
+        exec 7>/run/mycarrier-certbot.lock
+        flock -w 120 7 || { stage authorization_failed; exit 1; }
         if ! /usr/bin/certbot "${options[@]}" > "$job/certbot.log" 2>&1; then
             if [[ -e $job/cancel ]]; then stage cancelled; exit 0; fi
             if [[ $(<"$job/phase") == timed_out ]]; then exit 1; fi

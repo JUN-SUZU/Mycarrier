@@ -152,3 +152,18 @@ dns は登録待ち以外では null です。証明書の情報は certificate.
 ### エラー
 
 通常は `{"error":"説明"}` を返します。400 は不正入力、401 は Web 認証失敗、404 は対象なし、409 は重複・参照中・移動先の衝突、410 は期限切れまたはゴミ箱に対象なし、412 はバージョン競合、413 は本文超過、428 は If-Match 不備、429 は DNS 同時実行上限、503 は DB・ファイル操作・サービス制御などの障害です。HTTP 層でのリクエスト拒否ではプレーンテキストが返る場合があります。503 やタイムアウトの場合はコミット済みの可能性があります。再試行前に state と status を確認してください。
+
+### Thunderbird Autoconfig
+
+[Thunderbird の自動設定](https://www.bucksch.org/1/projects/thunderbird/autoconfiguration/) 用の公開 HTTP エンドポイントです。`MC_AUTOCONFIG_SOCKET` に Unix ソケットのパスを指定した場合のみ有効になります。標準の導入先は `/run/mycarrier-web/public.sock` で、nginx からこのソケットにリクエストの Host を渡します。管理ソケットや管理用 TCP ポートへの転送は行わないでください。
+
+| Host | HTTP メソッドとパス |
+| --- | --- |
+| autoconfig.example.org | `GET /mail/config-v1.1.xml` |
+| example.org | `GET /.well-known/autoconfig/mail/config-v1.1.xml` |
+
+どちらも登録された example.org に対して `application/xml` の clientConfig 1.1 を返します。後者はドメイン自身の Web サーバーに届きます。標準構成ではメールサーバーのホスト名も受信ドメインに登録されている場合、そのホスト名でも後者を HTTPS で配信します。外部サイトに向いたドメインは前者を利用します。
+
+認証は不要です。任意のクエリー `emailaddress` は無視します。ユーザー名には Thunderbird が置き換える `%EMAILADDRESS%` を返し、アカウントや配送ルールの検索は行いません。未登録のドメインには 404、DB 利用不可時には 503 を返します。HTTPS では対象ホストの証明書が設定されるまで TLS 接続が拒否される場合があります。
+
+管理 API の `GET /api/domains/{id}/dns` は `label` が `Autoconfig`、`type` が `CNAME` の検査結果を含みます。これは DNS の照合結果です。証明書とメール接続の疎通は別途確認してください。
