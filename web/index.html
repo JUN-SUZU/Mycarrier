@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Mycarrier · メールサーバー管理</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<svg class="sprites" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="logo" viewBox="0 0 40 40"><rect x="1" y="1" width="38" height="38" rx="11" fill="#4262ff"/><path d="M8 28V12l12 9 12-9v16M8 12h24" stroke="#fff" fill="none" stroke-linejoin="round" stroke-width="2.7"/></symbol>
+</svg>
+<section id="gate">
+  <form id="login" class="panel">
+    <div class="brand"><svg><use href="#logo"/></svg>Mycarrier</div>
+    <h1>管理画面にログイン</h1>
+    <label>管理トークン<input id="token" type="password" required autocomplete="current-password" autofocus></label>
+    <button class="primary">ログイン</button>
+    <p id="loginError" role="alert"></p>
+  </form>
+</section>
+<div id="shell" hidden>
+  <aside>
+    <div class="brand"><svg><use href="#logo"/></svg>Mycarrier</div>
+    <nav></nav>
+    <button data-op="logout" id="logout">ログアウト</button>
+  </aside>
+  <main>
+    <header><span id="host"></span><button data-op="refresh">再読み込み</button></header>
+    <div id="page"></div>
+  </main>
+</div>
+<dialog><form id="editor">
+  <div class="row"><h2></h2><button type="button" data-op="close" aria-label="閉じる">×</button></div>
+  <div id="fields"></div>
+  <p id="error" role="alert"></p>
+  <footer><button type="button" data-op="close">閉じる</button><button class="primary" id="submit">保存</button></footer>
+</form></dialog>
+<div id="notice" role="status" hidden></div>
+</body>
+</html>

@@ -1,0 +1,7 @@
+/target
+.env
+*.key
+*.pem
+*.sock
+*.log
+__pycache__/
