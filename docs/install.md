@@ -84,6 +84,19 @@ sudo systemctl restart mycarrier
 
 ## メールサービスの公開
 
+### 特定の IPv4 アドレスで SMTP 受信を有効にする
+
+`ip -4 address` でホストに割り当てられたアドレスを確認します。以下の例を実際の待受アドレスに置き換えてください。NAT 環境では TCP 25 の転送先となるローカルアドレスを指定します。
+
+```sh
+sudo ./deploy/configure.sh smtp-only 192.0.2.10
+sudo ss -ltn '( sport = :25 or sport = :587 )'
+```
+
+Postfix だけを再起動し、TCP 25 を指定アドレスとループバックで、TCP 587 をループバックだけで待ち受けます。TLS 証明書と Dovecot の設定は維持します。SMTP 受信をローカルに戻すには `sudo ./deploy/configure.sh smtp-only loopback-only` を実行します。
+
+### 全インターフェースでメールサービスを公開する
+
 **証明書の取得だけではメールの待受範囲は変わりません。** 全インターフェースで SMTP、Submission、IMAP を公開する場合に限り、ファイアウォールを設定して以下を実行します。Web で取得した証明書をそのまま使う例です。
 
 ```sh
