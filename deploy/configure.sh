@@ -9,15 +9,27 @@ exec 9>/run/mycarrier-control.lock
 flock -w 60 9
 /usr/local/libexec/mycarrier-repair
 units=(dovecot postfix)
+extra_clients=()
+check_address(){
+    [[ $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo 'Expected a local IPv4 address' >&2; exit 2; }
+    ip -o -4 address show scope global | awk '{split($4,a,"/"); print a[1]}' |
+        grep -Fx -- "$1" >/dev/null || { echo "IPv4 address not assigned: $1" >&2; exit 2; }
+}
 if [[ $1 == smtp-only || $1 == standard ]]; then
     sha256sum --check --status /etc/mycarrier/config.sha256
     addr=${2:?local IPv4 address or loopback-only}
     pf=loopback-only
     if [[ $addr != loopback-only ]]; then
-        [[ $addr =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo 'Expected one IPv4 address' >&2; exit 2; }
-        ip -o -4 address show scope global | awk '{split($4,a,"/"); print a[1]}' |
-            grep -Fx -- "$addr" >/dev/null || { echo "IPv4 address not assigned" >&2; exit 2; }
+        check_address "$addr"
         pf="127.0.0.1, [::1], $addr"
+    fi
+    if (( $# > 2 )); then
+        [[ $1 == standard && $addr != loopback-only ]] || { echo 'Extra addresses require standard IPv4 mode' >&2; exit 2; }
+        for bind in "${@:3}"; do
+            check_address "$bind"
+            [[ " $addr ${extra_clients[*]} " != *" $bind "* ]] || { echo 'Duplicate IPv4 address' >&2; exit 2; }
+            extra_clients+=("$bind")
+        done
     fi
     if [[ $1 == smtp-only ]]; then
         units=(postfix)
@@ -29,6 +41,7 @@ if [[ $1 == smtp-only || $1 == standard ]]; then
         if [[ $addr != loopback-only ]]; then
             openssl verify -purpose sslserver -verify_hostname "$host" -untrusted "$cert" "$cert"
             dc="127.0.0.1, $addr"
+            for bind in "${extra_clients[@]}"; do dc+=", $bind"; done
         fi
     fi
 else
@@ -42,6 +55,11 @@ else
             pf=all; dc='*, ::' ;;
         *) echo 'choose local, public, standard or smtp-only' >&2; exit 2 ;;
     esac
+fi
+reload=false
+if [[ $1 == standard && $(postconf -h inet_interfaces) == "$pf" ]] &&
+    systemctl is-active --quiet postfix && systemctl is-active --quiet dovecot; then
+    reload=true
 fi
 if [[ $1 != smtp-only ]]; then
     for p in "$cert" "$key" "$MC_ROOT"; do
@@ -79,9 +97,15 @@ printf '%s\n' "$backup" > /etc/mycarrier/pending.new
 mv /etc/mycarrier/pending.new /etc/mycarrier/pending
 sync -f /etc
 trap rollback EXIT
-systemctl stop "${units[@]}"
+if ! $reload; then systemctl stop "${units[@]}"; fi
 submission='inet n - n - - smtpd -o smtpd_tls_security_level=encrypt -o smtpd_sasl_auth_enable=yes -o smtpd_relay_restrictions=permit_sasl_authenticated,reject'
-postconf -M -X '127.0.0.1:submission/inet' '[::1]:submission/inet'
+# Rebuild the address-specific submission entries even when an IP was removed.
+bindings=('[::1]:submission/inet')
+services=$(postconf -M)
+while read -r name type _; do
+    if [[ $type == inet && $name =~ ^[0-9.]+:submission$ ]]; then bindings+=("$name/inet"); fi
+done <<< "$services"
+postconf -M -X "${bindings[@]}"
 if [[ $1 == smtp-only ]]; then
     # A bare submission service would inherit the public SMTP address.
     postconf -M -X submission/inet
@@ -93,18 +117,33 @@ else
     install -m644 "$backup/main.new" /etc/postfix/main.cf
     install -m644 "$backup/dovecot.new" /etc/dovecot/dovecot.conf
     postconf -M "submission/inet=submission $submission"
+    # Keep inet_interfaces limited to the primary address for inbound SMTP.
+    for bind in "${extra_clients[@]}"; do
+        postconf -M "$bind:submission/inet=$bind:submission $submission"
+    done
 fi
 postfix check
 sha256sum "${files[@]}" > /etc/mycarrier/config.sha256
 sync -f /etc
-systemctl start "${units[@]}"
+if $reload; then systemctl reload "${units[@]}"; else systemctl start "${units[@]}"; fi
 for unit in "${units[@]}"; do systemctl is-active --quiet "$unit"; done
 if [[ ( $1 == smtp-only || $1 == standard ) && $pf != loopback-only ]]; then
-    ports=(25)
-    if [[ $1 == standard ]]; then ports+=(587 993); fi
-    for port in "${ports[@]}"; do
-        ss -H -ltn "sport = :$port" | awk '{print $4}' | grep -Fx "$addr:$port" >/dev/null
+    check_listeners(){
+        local actual port expected
+        for port in 25 587 993; do
+            if [[ $1 == smtp-only && $port != 25 ]]; then continue; fi
+            expected=("$addr")
+            if [[ $port != 25 ]]; then expected+=("${extra_clients[@]}"); fi
+            actual=$(ss -H -ltn "sport = :$port" | awk '{print $4}' | sed -E 's/:[0-9]+$//' |
+                awk '$0 != "127.0.0.1" && $0 != "[::1]"' | sort -u)
+            [[ $actual == "$(printf '%s\n' "${expected[@]}" | sort -u)" ]] || return 1
+        done
+    }
+    for attempt in {1..50}; do
+        if check_listeners "$1"; then break; fi
+        sleep .1
     done
+    check_listeners "$1"
 fi
 rm /etc/mycarrier/pending
 trap - EXIT

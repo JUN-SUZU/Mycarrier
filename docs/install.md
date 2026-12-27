@@ -93,7 +93,13 @@ sudo ./deploy/configure.sh standard 192.0.2.10
 sudo ss -ltn '( sport = :25 or sport = :143 or sport = :587 or sport = :993 )'
 ```
 
-現在のメール用証明書と鍵を引き継ぎ、Postfix と Dovecot を再起動します。アドレスが未割当の場合や証明書を検証できない場合は公開しません。全ポートをローカル限定に戻すには `sudo ./deploy/configure.sh standard loopback-only` を実行します。
+別のネットワークでも送受信する場合、2つ目以降にクライアント用の IPv4 アドレスを指定します。次の例では 192.0.2.10 で 25・587・993、198.51.100.10 で 587・993 を待ち受けます。追加アドレス側でも TLS と認証が必要です。クライアントでは証明書に一致するホスト名を使用し、必要に応じて LAN 内の DNS でその名前を LAN 側のアドレスに解決させます。
+
+```sh
+sudo ./deploy/configure.sh standard 192.0.2.10 198.51.100.10
+```
+
+追加アドレスを外すには、残すアドレスだけを指定して再実行します。現在のメール用証明書と鍵を引き継ぎ、Postfix と Dovecot を再読み込みします。SMTP 受信の待ち受けアドレスを変更する場合は再起動します。アドレスが未割当の場合や証明書を検証できない場合は公開しません。全ポートをローカル限定に戻すには `sudo ./deploy/configure.sh standard loopback-only` を実行します。
 
 ### 特定の IPv4 アドレスで SMTP 受信を有効にする
 

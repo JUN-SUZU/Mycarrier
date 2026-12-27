@@ -26,6 +26,8 @@ tests/integration.sh
 
 結合テストは一般ユーザーで実行します。一時ディレクトリに独立した PostgreSQL クラスターを作り、TCP 待受を無効化し、終了時に消去します。HTTP 認証、公開 XML と管理 API の分離、ドメイン変更の反映、Unix ソケット、同時書き込み、ルール、アカウントの作り直し、メール閲覧、復元、移動中のクラッシュ相当の状態、停止中の期限切れを検証します。テスト専用の `--standalone` はサービス制御を実行しません。
 
+配備済みの専用 Ubuntu テスト環境で `sudo tests/listeners.sh` を実行すると、隔離したネットワークで Postfix と Dovecot を起動し、587・993 の待ち受けアドレスの追加と取り消し、25・143 の公開範囲を検証します。
+
 ACME の結合テストは、配備済みの専用 Ubuntu 26.04 テスト環境で `sudo apt install pebble` の後、`sudo tests/acme.sh` を実行します。Linux のネットワーク・マウント・PID 名前空間に隔離し、実際の Certbot と Pebble を使います。実サービスの再読み込みと postfix check は代替コマンドで模擬し、テスト発行、本番相当の発行、反映失敗時の復旧、HTTP-01 の standalone から webroot への移行と強制更新、TXT 照合を確認します。公開 CA への発行申請は行いません。
 
 ## 配布
