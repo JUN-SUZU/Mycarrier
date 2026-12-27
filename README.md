@@ -32,6 +32,17 @@ ACME の結合テストは、配備済みの専用 Ubuntu 26.04 テスト環境�
 
 ## 配布
 
+ローカルで配布物を作る場合は Git の作業ツリーで `./scripts/package.sh` を実行します。ビルド環境のパスを置換し、配布対象の Git 管理ファイルとバイナリーだけを、所有者名を含めずに `target/dist/` にまとめます。配布物の動作確認には次を使います。
+
+```sh
+(cd target/dist && sha256sum -c SHA256SUMS)
+mkdir -p target/check
+tar xzf target/dist/mycarrier-linux-x86_64.tar.gz -C target/check
+MC_TEST_BINARY="$PWD/target/check/target/release/mycarrier" tests/integration.sh
+```
+
+結合テストは毎回ホスト名とテスト用 IP を生成し、アカウント・ドメイン・ルール・ゴミ箱・DKIM 鍵のない状態から開始します。稼働環境の PostgreSQL、メール、管理トークン、証明書を配布物に含める必要はありません。新規導入時のホスト名と IP、待ち受け範囲、DNS 登録、証明書の取得については[初期設定手順](docs/install.md)を参照してください。
+
 [GitHub リポジトリ](https://github.com/JUN-SUZU/Mycarrier) からソースを取得します。GitHub Actions は push と pull request でテストし、Linux x86_64 用の配布アーカイブと SHA256SUMS を作成します。メンテナーが `v` で始まるタグを push すると、テスト成功後に同じ成果物を GitHub Releases に公開します。
 
 ライセンスは [GPL v2](LICENSE) です。

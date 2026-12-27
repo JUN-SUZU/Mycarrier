@@ -5,3 +5,9 @@
 *.sock
 *.log
 __pycache__/
+.env.*
+!.env.example
+*.env
+*.p12
+*.pfx
+*.dump

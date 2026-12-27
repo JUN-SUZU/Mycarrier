@@ -12,6 +12,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 root = Path(os.environ["MC_ROOT"])
+binary = os.environ["MC_TEST_BINARY"]
+server_hostname = os.environ["MC_TEST_HOST"]
 with socket.socket() as unused:
     unused.bind(("127.0.0.1", 0))
     port = unused.getsockname()[1]
@@ -25,7 +27,7 @@ def sql(query):
 
 
 def start():
-    proc = subprocess.Popen(["target/debug/mycarrier", "--standalone"])
+    proc = subprocess.Popen([binary, "--standalone"])
     for _ in range(150):
         assert proc.poll() is None
         try:
@@ -90,7 +92,7 @@ def test_discovery():
                                           ("outgoing", "smtp", "587", "STARTTLS")):
         server = provider.find(kind + "Server")
         assert server.get("type") == proto
-        assert server.findtext("hostname") == "mx.example.org"
+        assert server.findtext("hostname") == server_hostname
         assert server.findtext("port") == number
         assert server.findtext("socketType") == security
         assert server.findtext("authentication") == "password-cleartext"
@@ -100,10 +102,13 @@ def test_discovery():
     for path in ["/", "/api/state", "/app.js", "/api/tls"]:
         discovery(path=path, status=404)
     discovery(method="POST", status=405)
-    other = request("POST", "domains", {"name": "sub.example.org"})["id"]
-    assert b"<domain>sub.example.org</domain>" in discovery("autoconfig.sub.example.org")
+    extra = uuid.uuid4().hex + ".example.test"
+    other = request("POST", "domains", {"name": extra})["id"]
+    provider = ET.fromstring(discovery("autoconfig." + extra)).find("emailProvider")
+    assert provider.findtext("domain") == extra
+    assert provider.findtext("incomingServer/hostname") == server_hostname
     request("PUT", "domains/" + other, {"name": "other.test"})
-    discovery("autoconfig.sub.example.org", status=404)
+    discovery("autoconfig." + extra, status=404)
     discovery("autoconfig.other.test")
     request("DELETE", "domains/" + other)
     discovery("autoconfig.other.test", status=404)
@@ -126,7 +131,7 @@ def test_dkim(did):
     assert raw == domain["dns"]["dkim"]
     assert "PRIVATE KEY" not in str([result, state]) and "private_pem" not in str(state)
     export = root / "signing.key"
-    cmd = ["target/debug/mycarrier", "export-dkim", "example.org", "news", str(export)]
+    cmd = [binary, "export-dkim", "example.org", "news", str(export)]
     subprocess.run(cmd, check=True)
     assert export.stat().st_mode & 0o777 == 0o600
     assert subprocess.run(cmd, stderr=subprocess.DEVNULL).returncode != 0
@@ -147,6 +152,12 @@ def test_dkim(did):
 
 
 def test():
+    state = request()
+    assert state["server"] == {"hostname": server_hostname, "ips": [os.environ["MC_TEST_IP"]]}
+    assert all(state[k] == [] for k in ("accounts", "domains", "rules", "trash"))
+    assert sql("SELECT count(*) FROM dkim_keys") == "0"
+    discovery(status=404)
+    assert lookup("domains example.org").startswith("NOTFOUND")
     web = http.client.HTTPConnection("127.0.0.1", port)
     web.request("GET", "/api/state")
     assert web.getresponse().status == 401

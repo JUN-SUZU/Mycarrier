@@ -11,6 +11,11 @@ export DATABASE_URL="host=$root dbname=postgres" MC_ROOT="$root" MC_TOKEN_FILE="
 export MC_MAP_SOCKET="$root/maps" MC_API_SOCKET="$root/api"
 mkdir "$root/live" "$root/trash"
 openssl rand -hex 32 > "$MC_TOKEN_FILE"
-cargo build --locked
-target/debug/mycarrier init mx.example.org 192.0.2.4
+if [[ -z ${MC_TEST_BINARY:-} ]]; then
+    cargo build --locked
+    export MC_TEST_BINARY="$PWD/target/debug/mycarrier"
+fi
+export MC_TEST_HOST="mx-$(openssl rand -hex 6).example.test"
+export MC_TEST_IP="192.0.2.$((RANDOM % 254 + 1))"
+"$MC_TEST_BINARY" init "$MC_TEST_HOST" "$MC_TEST_IP"
 python3 tests/integration.py

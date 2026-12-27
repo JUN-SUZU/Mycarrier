@@ -85,3 +85,17 @@ sudo doveconf -h ssl_server_cert_file
 ```
 
 HTTP-01 に失敗した場合は A / AAAA の転送先、TCP 80 の外部到達性、他プロセスの待受、認証局への HTTPS 接続を確認してください。DNS-01 の場合は指定された TXT を今回の値と照合してください。ログには連絡先や認証情報が含まれる可能性があります。ログをそのまま共有しないでください。
+
+## 別環境での再現とデータの境界
+
+| 対象 | リポジトリにある処理 | 導入環境で用意するもの |
+| --- | --- | --- |
+| 初期設定、管理 Web、Unix API | `src/main.rs`、`src/schema.sql`、`web/`、`deploy/install.sh` | ホスト名、公開 IP、空の DB。管理トークンは導入時に生成 |
+| アカウント、配送、優先順位 | `src/manage.rs`、`src/routing.rs`、`web/app.js`、Postfix と Dovecot のテンプレート | ログイン情報、受信ルール、配送先を管理画面か API から登録 |
+| ゴミ箱、復元、期限切れ | `src/storage.rs`、`src/manage.rs`、`deploy/mycarrier-control` | 同じファイルシステム上の live と trash、メール本体 |
+| DNS 照合、DKIM 鍵と公開用 TXT の分割 | `src/dns.rs`、`src/dkim.rs`、`web/app.js` | ドメインごとの DNS 登録と鍵。署名ソフトの設定は別途必要 |
+| メール用証明書 | `src/tls.rs`、`deploy/mycarrier-acme`、`deploy/mycarrier-activate`、更新タイマー | 証明書発行の申請、所有権の確認、ACME アカウント |
+| Thunderbird | `src/autoconfig.rs`、`deploy/install-autoconfig.sh`、`deploy/mycarrier-autoconfig` | 公開側のローカル IPv4、CNAME、80・443 の転送、HTTPS 証明書 |
+| 複数の待ち受けアドレス | `deploy/configure.sh`、`deploy/main.cf.in`、`deploy/dovecot.conf.in` | 標準構成の引数に SMTP 用 IPv4 と追加のクライアント用 IPv4 を指定 |
+
+配布スクリプトは専用 Ubuntu ホストの OS ユーザー、systemd、ローカル PostgreSQL の peer 認証、標準ディレクトリを前提にしています。ネットワークインターフェース、経路制御、ファイアウォール、ルーターの転送設定、公開 DNS は OS・ネットワーク側で管理します。新規導入で空の DB を使う場合、既存アカウント、ルール、鍵、メールは引き継がれません。移行する場合はバックアップからの復元が必要です。

@@ -21,8 +21,10 @@ Postfix で質問されたら「Internet Site」を選択し、サーバーの F
 sudo apt install -y git cargo build-essential
 git clone https://github.com/JUN-SUZU/Mycarrier.git
 cd Mycarrier
-cargo build --release --locked
+./scripts/build-release.sh
 ```
+
+ビルド用スクリプトは Rust の診断に埋め込まれる作業ディレクトリ、ホーム、Cargo のパスを置換します。
 
 GitHub Releases のバイナリーを使う場合はアーカイブと SHA256SUMS を同じディレクトリに保存し、`sha256sum -c SHA256SUMS` で確認後、空のディレクトリに展開します。ビルドは不要です。
 
@@ -75,7 +77,7 @@ DNS-01 を選ぶ場合、TCP 80 は不要です。画面に表示された名前
 
 ```sh
 sudo apt install certbot
-cargo build --release --locked
+./scripts/build-release.sh
 sudo ./deploy/install-acme.sh
 sudo install -m755 target/release/mycarrier /usr/local/bin/mycarrier.new
 sudo mv /usr/local/bin/mycarrier.new /usr/local/bin/mycarrier

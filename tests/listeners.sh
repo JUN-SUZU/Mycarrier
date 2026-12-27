@@ -17,8 +17,12 @@ for dir in /run /var/spool/postfix /var/lib/postfix /var/lib/dovecot /etc/mycarr
 done
 chmod 755 /var/spool/postfix /var/lib/postfix /etc/mycarrier /etc/dovecot /run
 mkdir /tmp/postfix /tmp/bin
-cp -a /etc/postfix/. /tmp/postfix/
+# Keep only the package file manifest. Never copy the live mail configuration.
+cp /etc/postfix/postfix-files /tmp/postfix/
+mkdir /tmp/postfix/postfix-files.d
 mount --bind /tmp/postfix /etc/postfix
+mount -t tmpfs tmpfs /usr/local/libexec
+install -m755 repair-config /usr/local/libexec/mycarrier-repair
 mkdir /var/spool/postfix/{pid,private,public,active,bounce,corrupt,defer,deferred,flush,hold,incoming,maildrop,saved,trace}
 chown postfix /var/lib/postfix /var/spool/postfix/{private,public,active,bounce,corrupt,defer,deferred,flush,hold,incoming,maildrop,saved,trace}
 chgrp postdrop /var/spool/postfix/{public,maildrop}
